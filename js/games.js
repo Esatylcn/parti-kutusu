@@ -1,0 +1,2364 @@
+(function () {
+  const App = window.PartiApp;
+
+  function renderPackSelector(gameId, selectedPackId) {
+    const packs = App.Store.getPacks(gameId);
+    const current = selectedPackId || (packs[0] && packs[0].id) || '';
+    return `
+      <div style="margin-bottom:12px;">
+        <label class="section-label" for="pack-select">Soru / Kelime Paketi</label>
+        <select id="pack-select" class="select">
+          ${packs.map((p) => `<option value="${App.UI.escapeHtml(p.id)}" ${p.id === current ? 'selected' : ''}>${App.UI.escapeHtml(p.name)} (${p.items.length} öğe)</option>`).join('')}
+        </select>
+      </div>
+    `;
+  }
+
+  function renderTeamSelector() {
+    const teams = App.Store.getTeams();
+    const activeIdx = App.Store.getState().activeTeamIndex;
+    return `
+      <div style="margin-bottom:14px;">
+        <span class="section-label">Aktif Takım</span>
+        <div class="chip-group">
+          ${teams.map((t, idx) => `
+            <button type="button" class="chip ${idx === activeIdx ? 'active' : ''}" data-pick-team="${idx}" style="${idx === activeIdx ? `background:${t.color};border-color:${t.color};` : ''}">
+              ${App.UI.escapeHtml(t.name)} (${t.score})
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function bindTeamSelector(root, rerender) {
+    root.querySelectorAll('[data-pick-team]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        App.Store.setActiveTeamIndex(Number(btn.dataset.pickTeam));
+        App.Audio.tap();
+        if (rerender) rerender();
+      });
+    });
+  }
+
+  function checkPackItems(gameId, packId) {
+    const pack = App.Store.getPack(gameId, packId);
+    if (!pack || !pack.items || pack.items.length === 0) {
+      App.Audio.error();
+      App.UI.toast('Seçili paket boş! Başka bir paket seç veya Paketlerim sekmesinden içerik ekle.', 'warn');
+      return null;
+    }
+    return pack.items;
+  }
+
+  // Reusable Hold-to-Reveal binder (prevents accidental shoulder-peeking in Pass & Play)
+  function bindHoldToReveal(cardEl, onFirstPeek) {
+    let peeked = false;
+
+    const startHold = (e) => {
+      e.preventDefault();
+      cardEl.classList.add('holding');
+      cardEl.querySelector('.hold-hidden')?.classList.add('hidden');
+      cardEl.querySelector('.hold-revealed')?.classList.remove('hidden');
+      App.Audio.reveal();
+      if (!peeked) {
+        peeked = true;
+        if (typeof onFirstPeek === 'function') onFirstPeek();
+      }
+    };
+
+    const endHold = () => {
+      cardEl.classList.remove('holding');
+      cardEl.querySelector('.hold-hidden')?.classList.remove('hidden');
+      cardEl.querySelector('.hold-revealed')?.classList.add('hidden');
+    };
+
+    cardEl.addEventListener('pointerdown', startHold);
+    cardEl.addEventListener('pointerup', endHold);
+    cardEl.addEventListener('pointerleave', endHold);
+    cardEl.addEventListener('pointercancel', endHold);
+  }
+
+  // =========================================================================
+  // 0. TABU (YASAKLI KELİMESİZ ANLAT)
+  // =========================================================================
+  function launchTaboo(root) {
+    let selectedPackId = (App.Store.getPacks('taboo')[0] || {}).id;
+    let duration = 60;
+    let passLimit = 3; // 0 = unlimited
+
+    function renderSetup() {
+      App.UI.runCleanup();
+      root.innerHTML = `
+        <div class="panel view-enter">
+          <div class="panel-title">Tabu Ayarları</div>
+          ${renderPackSelector('taboo', selectedPackId)}
+          <div style="margin-bottom:14px;">
+            <span class="section-label">Tur Süresi</span>
+            <div class="chip-group">
+              ${[60, 90, 120].map((sec) => `<button type="button" class="chip ${duration === sec ? 'active' : ''}" data-dur="${sec}">${sec} sn</button>`).join('')}
+            </div>
+          </div>
+          <div style="margin-bottom:14px;">
+            <span class="section-label">Pas Hakkı</span>
+            <div class="chip-group">
+              ${[3, 5, 0].map((lim) => `<button type="button" class="chip ${passLimit === lim ? 'active' : ''}" data-passlim="${lim}">${lim === 0 ? 'Sınırsız' : lim + ' Pas'}</button>`).join('')}
+            </div>
+          </div>
+          ${renderTeamSelector()}
+          <div class="alert alert-info">
+            Yasaklı 5 kelimeyi kullanmadan anlat! <strong>Sağa kaydır = DOĞRU (+1)</strong>, <strong>Sola kaydır = PAS</strong>, yasaklı kelime söylenirse <strong>TABU (-1)</strong>.
+          </div>
+          <button class="btn btn-primary btn-lg btn-block" id="tb-start">Turu Başlat</button>
+        </div>
+      `;
+
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+      });
+      root.querySelectorAll('[data-dur]').forEach((b) => {
+        b.addEventListener('click', () => {
+          duration = Number(b.dataset.dur);
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+      root.querySelectorAll('[data-passlim]').forEach((b) => {
+        b.addEventListener('click', () => {
+          passLimit = Number(b.dataset.passlim);
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+      bindTeamSelector(root, renderSetup);
+
+      root.querySelector('#tb-start').addEventListener('click', () => {
+        const items = checkPackItems('taboo', selectedPackId);
+        if (!items) return;
+        App.Audio.beep(true);
+        startPlay(App.UI.shuffle(items));
+      });
+    }
+
+    function startPlay(deck) {
+      let idx = 0;
+      let timeLeft = duration;
+      let passesUsed = 0;
+      const results = [];
+      let timerId = null;
+
+      function updateRingUI() {
+        App.UI.updateTimerRing(root.querySelector('#tb-ring-slot'), timeLeft, duration);
+      }
+
+      function getScoreStats() {
+        const ok = results.filter((r) => r.status === 'ok').length;
+        const taboo = results.filter((r) => r.status === 'taboo').length;
+        const pass = results.filter((r) => r.status === 'pass').length;
+        return { ok, taboo, pass, net: ok - taboo };
+      }
+
+      function renderPlay() {
+        const card = deck[idx % deck.length];
+        const stats = getScoreStats();
+        const passesLeft = passLimit === 0 ? Infinity : Math.max(0, passLimit - passesUsed);
+
+        root.innerHTML = `
+          <div class="play-stage">
+            <div class="timer-ring-bar">
+              <div style="display:flex;align-items:center;gap:12px;">
+                <div id="tb-ring-slot">${App.UI.renderTimerRing(timeLeft, duration)}</div>
+                <div>
+                  <div class="section-label" style="margin:0;">Tabu Turu</div>
+                  <div style="font-weight:800;font-size:0.86rem;color:var(--text-secondary);">
+                    Pas: ${passLimit === 0 ? 'Sınırsız' : passesLeft + ' kaldı'} · Tabu: ${stats.taboo}
+                  </div>
+                </div>
+              </div>
+              <div style="text-align:right;">
+                <div class="section-label" style="margin:0;">Net Puan</div>
+                <div style="font-size:1.55rem;font-weight:950;color:${stats.net >= 0 ? '#4ade80' : '#ff5470'};">${stats.net}</div>
+              </div>
+            </div>
+
+            <div class="deck-stage" style="min-height:360px;">
+              <div class="deck-ghost g2"></div>
+              <div class="deck-ghost g1"></div>
+              <div class="swipe-card taboo-card" id="tb-card">
+                <div class="swipe-stamp right">DOĞRU</div>
+                <div class="swipe-stamp left pass-orange">PAS</div>
+                <div class="taboo-main-word">${App.UI.escapeHtml(card.word)}</div>
+                <div class="taboo-forbidden-list">
+                  ${(card.forbidden || []).map((fw) => `<div class="taboo-forbidden-item">${App.UI.escapeHtml(fw)}</div>`).join('')}
+                </div>
+                <div class="swipe-hint-row" style="padding-top:6px;">
+                  <span>← Pas</span>
+                  <span>Doğru →</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="btn-row-3">
+              <button class="btn btn-danger" id="tb-taboo">TABU (-1)</button>
+              <button class="btn btn-warning" id="tb-pass" ${passesLeft === 0 ? 'disabled' : ''}>PAS${passLimit > 0 ? ` (${passesLeft})` : ''}</button>
+              <button class="btn btn-success" id="tb-ok">DOĞRU (+1)</button>
+            </div>
+            <button class="btn btn-secondary btn-block" id="tb-finish">Turu Bitir</button>
+          </div>
+        `;
+
+        const advance = (status) => {
+          results.push({ word: card.word, status });
+          if (status === 'ok') {
+            App.Audio.correct();
+            App.UI.burstFX(['#22c55e', '#7c5cff', '#fbbf24']);
+          } else if (status === 'taboo') {
+            App.Audio.error();
+          } else {
+            passesUsed++;
+            App.Audio.pass();
+          }
+          idx++;
+          renderPlay();
+        };
+
+        const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#tb-card'), {
+          leftColorRgb: '249, 115, 22',
+          onSwipe(dir) {
+            if (dir === 'left' && passesLeft === 0) {
+              App.Audio.error();
+              App.UI.toast('Pas hakkın bitti!', 'warn');
+              renderPlay();
+              return;
+            }
+            advance(dir === 'right' ? 'ok' : 'pass');
+          }
+        });
+
+        root.querySelector('#tb-ok').addEventListener('click', () => swipeCtrl.trigger('right'));
+        root.querySelector('#tb-pass').addEventListener('click', () => {
+          if (passesLeft === 0) return;
+          swipeCtrl.trigger('left');
+        });
+        root.querySelector('#tb-taboo').addEventListener('click', () => advance('taboo'));
+        root.querySelector('#tb-finish').addEventListener('click', finish);
+      }
+
+      function finish() {
+        if (timerId) clearInterval(timerId);
+        timerId = null;
+        App.UI.setCleanup(null);
+        const stats = getScoreStats();
+        const awardedPoints = Math.max(0, stats.net);
+        const team = App.Store.getActiveTeam();
+        if (awardedPoints > 0) {
+          App.Store.addScore(team.id, awardedPoints);
+          App.UI.burstFX(['#22c55e', '#9333ea', '#fbbf24']);
+        }
+        App.Audio.timeUp();
+
+        root.innerHTML = `
+          <div class="panel view-enter">
+            <div class="panel-title">Tabu Tur Özeti</div>
+            <div class="hero-card" style="min-height:145px;margin-bottom:14px;">
+              <div style="font-size:3rem;font-weight:950;color:${awardedPoints > 0 ? '#4ade80' : '#fbbf24'};">+${awardedPoints} Puan</div>
+              <div class="hero-card-sub">
+                Doğru: <strong>${stats.ok}</strong> · Tabu: <strong>${stats.taboo}</strong> · Pas: <strong>${stats.pass}</strong>
+              </div>
+              <div class="hero-card-sub">
+                <span class="team-dot" style="background:${team.color};vertical-align:middle;"></span> <strong>${App.UI.escapeHtml(team.name)}</strong> hanesine eklendi
+              </div>
+            </div>
+            <div class="list-stack" style="margin-bottom:14px;">
+              ${results.length
+                ? results.map((r) => `
+                    <div class="list-item">
+                      <strong>${App.UI.escapeHtml(r.word)}</strong>
+                      <span class="badge" style="${r.status === 'ok' ? 'background:rgba(34,197,94,0.2);color:#86efac;' : r.status === 'taboo' ? 'background:rgba(255,59,92,0.24);color:#fda4af;' : 'background:rgba(249,115,22,0.22);color:#fdba74;'}">
+                        ${r.status === 'ok' ? 'Doğru (+1)' : r.status === 'taboo' ? 'Tabu (-1)' : 'Pas'}
+                      </span>
+                    </div>
+                  `).join('')
+                : '<div class="alert alert-info">Bu turda hiç kart geçilmedi.</div>'}
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-secondary" id="tb-retry">Aynı Takımla</button>
+              <button class="btn btn-primary" id="tb-next">Sonraki Takım</button>
+            </div>
+          </div>
+        `;
+        root.querySelector('#tb-retry').addEventListener('click', renderSetup);
+        root.querySelector('#tb-next').addEventListener('click', () => {
+          App.Store.rotateActiveTeam();
+          renderSetup();
+        });
+      }
+
+      App.UI.setCleanup(() => {
+        if (timerId) clearInterval(timerId);
+      });
+
+      renderPlay();
+      timerId = setInterval(() => {
+        timeLeft--;
+        updateRingUI();
+        if (timeLeft <= 5 && timeLeft > 0) App.Audio.beep(timeLeft <= 2);
+        if (timeLeft <= 0) finish();
+      }, 1000);
+    }
+
+    renderSetup();
+  }
+
+  // =========================================================================
+  // 1. BEN KİMİM? (HEADS UP)
+  // =========================================================================
+  function launchHeadsUp(root) {
+    let selectedPackId = (App.Store.getPacks('headsUp')[0] || {}).id;
+    let duration = 60;
+
+    function renderSetup() {
+      App.UI.runCleanup();
+      root.innerHTML = `
+        <div class="panel view-enter">
+          <div class="panel-title">Oyun Ayarları</div>
+          ${renderPackSelector('headsUp', selectedPackId)}
+          <div style="margin-bottom:14px;">
+            <span class="section-label">Tur Süresi</span>
+            <div class="chip-group">
+              ${[30, 60, 90, 120].map((sec) => `<button type="button" class="chip ${duration === sec ? 'active' : ''}" data-dur="${sec}">${sec} sn</button>`).join('')}
+            </div>
+          </div>
+          ${renderTeamSelector()}
+          <div class="alert alert-info">
+            Telefonu yatay tutup alnına koy. <strong>Aşağı eğ = DOĞRU</strong>, <strong>Yukarı eğ = PAS</strong>. Sensör izin vermezse ekranın <strong>sağına dokun = DOĞRU</strong>, <strong>soluna dokun = PAS</strong> otomatik çalışır.
+          </div>
+          <button class="btn btn-primary btn-lg btn-block" id="hu-start">Oyunu Başlat</button>
+        </div>
+      `;
+
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+      });
+      root.querySelectorAll('[data-dur]').forEach((b) => {
+        b.addEventListener('click', () => {
+          duration = Number(b.dataset.dur);
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+      bindTeamSelector(root, renderSetup);
+
+      root.querySelector('#hu-start').addEventListener('click', async () => {
+        const items = checkPackItems('headsUp', selectedPackId);
+        if (!items) return;
+        App.Audio.tap();
+
+        let sensorAllowed = false;
+        if (typeof DeviceOrientationEvent !== 'undefined') {
+          if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+            try {
+              const res = await DeviceOrientationEvent.requestPermission();
+              sensorAllowed = res === 'granted';
+              if (!sensorAllowed) {
+                App.UI.toast('Sensör izni reddedildi. Dokunmatik mod aktif (Sağ: Doğru, Sol: Pas).', 'warn');
+              }
+            } catch (_) {
+              App.UI.toast('Sensör izni alınamadı. Dokunmatik mod ile oynayabilirsin.', 'warn');
+            }
+          } else {
+            sensorAllowed = true;
+          }
+        } else {
+          App.UI.toast('Sensör desteklenmiyor. Dokunmatik mod aktif.', 'info');
+        }
+
+        startRound(App.UI.shuffle(items), sensorAllowed);
+      });
+    }
+
+    function startRound(deck, sensorEnabled) {
+      const overlay = App.UI.$('fullscreen-overlay');
+      overlay.classList.remove('hidden');
+
+      let idx = 0;
+      let timeLeft = duration;
+      let timerId = null;
+      let countdownId = null;
+      let locked = true;
+      let neutralReady = true;
+      let neutralSign = 1;
+      let calibrated = false;
+      const results = [];
+
+      function showCountdown(n) {
+        overlay.innerHTML = `
+          <div class="hu-screen">
+            <div style="font-size:1.15rem;font-weight:800;color:#a1a1aa;margin-bottom:10px;letter-spacing:0.04em;text-transform:uppercase;">Telefonu Alnına Koy</div>
+            <div style="font-size:6rem;font-weight:950;color:#fbbf24;animation:popIn 0.25s var(--spring-bounce);">${n}</div>
+            <button class="btn btn-secondary" id="hu-cancel-cd" style="margin-top:28px;">İptal</button>
+          </div>
+        `;
+        App.Audio.beep(n === 1);
+        overlay.querySelector('#hu-cancel-cd').addEventListener('click', () => {
+          App.UI.runCleanup();
+          renderSetup();
+        });
+      }
+
+      function renderPlayScreen(flashClass) {
+        const word = deck[idx % deck.length];
+        overlay.innerHTML = `
+          <div class="hu-screen ${flashClass || ''}">
+            <div class="hu-top-strip">
+              <span class="badge" style="font-size:1rem;padding:8px 14px;background:rgba(0,0,0,0.5);"><span id="hu-time">${timeLeft}</span> sn</span>
+              <span class="badge" style="font-size:1rem;padding:8px 14px;background:rgba(34,197,94,0.28);color:#86efac;">Doğru: ${results.filter((r) => r.ok).length}</span>
+              <button class="btn btn-sm btn-secondary" id="hu-exit">Bitir</button>
+            </div>
+            <div class="hu-touch-zones">
+              <div class="hu-zone hu-zone-left" id="hu-left">← PAS (Sol)</div>
+              <div class="hu-zone hu-zone-right" id="hu-right">DOĞRU (Sağ) →</div>
+            </div>
+            <div class="hu-word">${App.UI.escapeHtml(word)}</div>
+          </div>
+        `;
+        overlay.querySelector('#hu-left').addEventListener('click', () => triggerAction(false));
+        overlay.querySelector('#hu-right').addEventListener('click', () => triggerAction(true));
+        overlay.querySelector('#hu-exit').addEventListener('click', () => finishRound());
+      }
+
+      function triggerAction(isCorrect) {
+        if (locked) return;
+        locked = true;
+        neutralReady = false;
+        const word = deck[idx % deck.length];
+        results.push({ word, ok: isCorrect });
+        if (isCorrect) {
+          App.Audio.correct();
+          App.UI.burstFX(['#4ade80', '#fbbf24', '#ffffff']);
+        } else {
+          App.Audio.pass();
+        }
+
+        idx++;
+        renderPlayScreen(isCorrect ? 'flash-correct' : 'flash-pass');
+        setTimeout(() => {
+          locked = false;
+          const scr = overlay.querySelector('.hu-screen');
+          if (scr) scr.classList.remove('flash-correct', 'flash-pass');
+        }, 520);
+      }
+
+      function onOrientation(e) {
+        if (locked || e.gamma == null) return;
+        const g = e.gamma;
+        const absG = Math.abs(g);
+        if (!calibrated && absG > 55) {
+          neutralSign = g >= 0 ? 1 : -1;
+          calibrated = true;
+        }
+        if (absG > 62) {
+          neutralReady = true;
+          return;
+        }
+        if (!neutralReady) return;
+        const signed = g * neutralSign;
+        if (signed > 16 && signed < 50) {
+          triggerAction(true); // Tilt down
+        } else if (signed < -16 && signed > -50) {
+          triggerAction(false); // Tilt up
+        }
+      }
+
+      function finishRound() {
+        App.UI.runCleanup();
+        const correctCount = results.filter((r) => r.ok).length;
+        const team = App.Store.getActiveTeam();
+        if (correctCount > 0) {
+          App.Store.addScore(team.id, correctCount);
+          App.UI.burstFX(['#22c55e', '#7c5cff', '#fbbf24']);
+        }
+        App.Audio.timeUp();
+        renderSummary(results, team, correctCount);
+      }
+
+      App.UI.setCleanup(() => {
+        if (timerId) clearInterval(timerId);
+        if (countdownId) clearInterval(countdownId);
+        window.removeEventListener('deviceorientation', onOrientation);
+      });
+
+      let cd = 3;
+      showCountdown(cd);
+      countdownId = setInterval(() => {
+        cd--;
+        if (cd > 0) {
+          showCountdown(cd);
+        } else {
+          clearInterval(countdownId);
+          countdownId = null;
+          locked = false;
+          if (sensorEnabled) {
+            window.addEventListener('deviceorientation', onOrientation);
+          }
+          renderPlayScreen();
+          timerId = setInterval(() => {
+            timeLeft--;
+            const el = overlay.querySelector('#hu-time');
+            if (el) el.textContent = timeLeft;
+            if (timeLeft <= 5 && timeLeft > 0) App.Audio.beep(timeLeft <= 2);
+            if (timeLeft <= 0) finishRound();
+          }, 1000);
+        }
+      }, 1000);
+    }
+
+    function renderSummary(results, team, correctCount) {
+      root.innerHTML = `
+        <div class="panel view-enter">
+          <div class="panel-title">Tur Özeti</div>
+          <div class="hero-card" style="min-height:140px;margin-bottom:14px;">
+            <div style="font-size:3.2rem;font-weight:950;color:#4ade80;">+${correctCount} Puan</div>
+            <div class="hero-card-sub"><span class="team-dot" style="background:${team.color};vertical-align:middle;"></span> <strong>${App.UI.escapeHtml(team.name)}</strong> skoruna eklendi</div>
+          </div>
+          <div class="list-stack" style="margin-bottom:14px;">
+            ${results.length
+              ? results.map((r) => `
+                  <div class="list-item">
+                    <strong>${App.UI.escapeHtml(r.word)}</strong>
+                    <span class="badge" style="background:${r.ok ? 'rgba(34,197,94,0.2);color:#86efac;' : 'rgba(249,115,22,0.22);color:#fdba74;'}">${r.ok ? 'Doğru' : 'Pas'}</span>
+                  </div>
+                `).join('')
+              : '<div class="alert alert-info">Bu turda hiç kart geçilmedi.</div>'}
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-secondary" id="hu-again">Aynı Takımla</button>
+            <button class="btn btn-primary" id="hu-next-team">Sonraki Takım</button>
+          </div>
+        </div>
+      `;
+      root.querySelector('#hu-again').addEventListener('click', () => {
+        App.Audio.tap();
+        renderSetup();
+      });
+      root.querySelector('#hu-next-team').addEventListener('click', () => {
+        App.Store.rotateActiveTeam();
+        App.Audio.tap();
+        renderSetup();
+      });
+    }
+
+    renderSetup();
+  }
+
+  // =========================================================================
+  // 2. SESSİZ SİNEMA (CHARADES — PHYSICS SWIPE DECK + RING TIMER)
+  // =========================================================================
+  function launchCharades(root) {
+    let selectedPackId = (App.Store.getPacks('charades')[0] || {}).id;
+    let duration = 60;
+
+    function renderSetup() {
+      App.UI.runCleanup();
+      root.innerHTML = `
+        <div class="panel view-enter">
+          <div class="panel-title">Sessiz Sinema Ayarları</div>
+          ${renderPackSelector('charades', selectedPackId)}
+          <div style="margin-bottom:14px;">
+            <span class="section-label">Süre Seçimi</span>
+            <div class="chip-group">
+              ${[60, 90, 120].map((sec) => `<button type="button" class="chip ${duration === sec ? 'active' : ''}" data-dur="${sec}">${sec} sn</button>`).join('')}
+            </div>
+          </div>
+          ${renderTeamSelector()}
+          <div class="alert alert-info">
+            Kartı <strong>sağa kaydır = DOĞRU</strong>, <strong>sola kaydır = PAS</strong>. İstersen alttaki butonları da kullanabilirsin.
+          </div>
+          <button class="btn btn-success btn-lg btn-block" id="ch-start">Turu Başlat</button>
+        </div>
+      `;
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+      });
+      root.querySelectorAll('[data-dur]').forEach((b) => {
+        b.addEventListener('click', () => {
+          duration = Number(b.dataset.dur);
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+      bindTeamSelector(root, renderSetup);
+      root.querySelector('#ch-start').addEventListener('click', () => {
+        const items = checkPackItems('charades', selectedPackId);
+        if (!items) return;
+        App.Audio.beep(true);
+        startPlay(App.UI.shuffle(items));
+      });
+    }
+
+    function startPlay(deck) {
+      let idx = 0;
+      let timeLeft = duration;
+      const results = [];
+      let timerId = null;
+
+      function updateRingUI() {
+        App.UI.updateTimerRing(root.querySelector('#ch-ring-slot'), timeLeft, duration);
+      }
+
+      function renderPlay() {
+        const word = deck[idx % deck.length];
+        const correctCount = results.filter((r) => r.ok).length;
+
+        root.innerHTML = `
+          <div class="play-stage">
+            <div class="timer-ring-bar">
+              <div style="display:flex;align-items:center;gap:12px;">
+                <div id="ch-ring-slot">${App.UI.renderTimerRing(timeLeft, duration)}</div>
+                <div>
+                  <div class="section-label" style="margin:0;">Konuşmadan Anlat</div>
+                  <div style="font-weight:800;font-size:0.92rem;color:var(--text-secondary);">Sağa: Doğru · Sola: Pas</div>
+                </div>
+              </div>
+              <div style="text-align:right;">
+                <div class="section-label" style="margin:0;">Skor</div>
+                <div style="font-size:1.55rem;font-weight:950;color:#4ade80;">${correctCount}</div>
+              </div>
+            </div>
+
+            <div class="deck-stage">
+              <div class="deck-ghost g2"></div>
+              <div class="deck-ghost g1"></div>
+              <div class="swipe-card" id="ch-card">
+                <div class="swipe-stamp right">DOĞRU</div>
+                <div class="swipe-stamp left pass-orange">PAS</div>
+                <div class="hero-card-word" style="margin-top:auto;">${App.UI.escapeHtml(word)}</div>
+                <div class="swipe-hint-row">
+                  <span>← Sola Pas</span>
+                  <span>Sağa Doğru →</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button class="btn btn-warning btn-lg" id="ch-pass">PAS</button>
+              <button class="btn btn-success btn-lg" id="ch-ok">DOĞRU</button>
+            </div>
+            <button class="btn btn-secondary btn-block" id="ch-finish">Turu Erken Bitir</button>
+          </div>
+        `;
+
+        const handleDecision = (isOk) => {
+          results.push({ word, ok: isOk });
+          if (isOk) {
+            App.Audio.correct();
+            App.UI.burstFX(['#22c55e', '#4ade80', '#fbbf24']);
+          } else {
+            App.Audio.pass();
+          }
+          idx++;
+          renderPlay();
+        };
+
+        const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#ch-card'), {
+          leftColorRgb: '249, 115, 22',
+          onSwipe(dir) {
+            handleDecision(dir === 'right');
+          }
+        });
+
+        root.querySelector('#ch-pass').addEventListener('click', () => swipeCtrl.trigger('left'));
+        root.querySelector('#ch-ok').addEventListener('click', () => swipeCtrl.trigger('right'));
+        root.querySelector('#ch-finish').addEventListener('click', finish);
+      }
+
+      function finish() {
+        if (timerId) clearInterval(timerId);
+        timerId = null;
+        App.UI.setCleanup(null);
+        const correctCount = results.filter((r) => r.ok).length;
+        const team = App.Store.getActiveTeam();
+        if (correctCount > 0) {
+          App.Store.addScore(team.id, correctCount);
+          App.UI.burstFX(['#22c55e', '#7c5cff', '#fbbf24']);
+        }
+        App.Audio.timeUp();
+
+        root.innerHTML = `
+          <div class="panel view-enter">
+            <div class="panel-title">Sessiz Sinema Özeti</div>
+            <div class="hero-card" style="min-height:130px;margin-bottom:14px;">
+              <div style="font-size:3rem;font-weight:950;color:#4ade80;">+${correctCount} Puan</div>
+              <div class="hero-card-sub"><span class="team-dot" style="background:${team.color};vertical-align:middle;"></span> <strong>${App.UI.escapeHtml(team.name)}</strong> hanesine işlendi</div>
+            </div>
+            <div class="list-stack" style="margin-bottom:14px;">
+              ${results.length
+                ? results.map((r) => `
+                    <div class="list-item">
+                      <strong>${App.UI.escapeHtml(r.word)}</strong>
+                      <span class="badge" style="background:${r.ok ? 'rgba(34,197,94,0.2);color:#86efac;' : 'rgba(249,115,22,0.22);color:#fdba74;'}">${r.ok ? 'Bilindi' : 'Pas'}</span>
+                    </div>
+                  `).join('')
+                : '<div class="alert alert-info">Hiç kelime değerlendirilmedi.</div>'}
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-secondary" id="ch-retry">Tekrar Oyna</button>
+              <button class="btn btn-primary" id="ch-next">Sonraki Takım</button>
+            </div>
+          </div>
+        `;
+        root.querySelector('#ch-retry').addEventListener('click', renderSetup);
+        root.querySelector('#ch-next').addEventListener('click', () => {
+          App.Store.rotateActiveTeam();
+          renderSetup();
+        });
+      }
+
+      App.UI.setCleanup(() => {
+        if (timerId) clearInterval(timerId);
+      });
+
+      renderPlay();
+      timerId = setInterval(() => {
+        timeLeft--;
+        updateRingUI();
+        if (timeLeft <= 5 && timeLeft > 0) App.Audio.beep(timeLeft <= 2);
+        if (timeLeft <= 0) finish();
+      }, 1000);
+    }
+
+    renderSetup();
+  }
+
+  // =========================================================================
+  // 3. SAATLİ BOMBA (HOT BOMB)
+  // =========================================================================
+  function launchHotBomb(root) {
+    let selectedPackId = (App.Store.getPacks('hotBomb')[0] || {}).id;
+    let usePlayers = App.Store.getPlayers().length >= 2;
+
+    function renderSetup() {
+      App.UI.runCleanup();
+      const players = App.Store.getPlayers();
+      root.innerHTML = `
+        <div class="panel view-enter">
+          <div class="panel-title">Saatli Bomba</div>
+          ${renderPackSelector('hotBomb', selectedPackId)}
+          <div class="toggle-row">
+            <div>
+              <strong>Oyuncu Sırasını Göster</strong>
+              <div style="font-size:0.78rem;color:var(--text-secondary);">Ortak listedeki ${players.length} oyuncuyu sırayla döndür</div>
+            </div>
+            <button class="switch ${usePlayers ? 'on' : ''}" id="hb-use-p"></button>
+          </div>
+          <div class="alert alert-warn" style="margin-top:12px;">
+            Bomba 15 ile 45 saniye arasında gizli ve rastgele bir anda patlar. Ses açıksa hızlanan tik-tak sesi duyulur.
+          </div>
+          <button class="btn btn-danger btn-lg btn-block" id="hb-start">Bombayı Ateşle</button>
+        </div>
+      `;
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+      });
+      root.querySelector('#hb-use-p').addEventListener('click', () => {
+        usePlayers = !usePlayers;
+        App.Audio.tap();
+        renderSetup();
+      });
+      root.querySelector('#hb-start').addEventListener('click', () => {
+        const items = checkPackItems('hotBomb', selectedPackId);
+        if (!items) return;
+        startBomb(App.UI.shuffle(items));
+      });
+    }
+
+    function startBomb(deck) {
+      const players = App.Store.getPlayers();
+      let pIdx = Math.floor(Math.random() * Math.max(1, players.length));
+      let catIdx = 0;
+      let passCount = 0;
+      const fuseMs = 15000 + Math.floor(Math.random() * 30000);
+      const startTime = Date.now();
+      let tickTimeout = null;
+      let exploded = false;
+
+      function scheduleTick() {
+        if (exploded) return;
+        const elapsed = Date.now() - startTime;
+        if (elapsed >= fuseMs) {
+          explode();
+          return;
+        }
+        const progress = elapsed / fuseMs;
+        App.Audio.tick(progress);
+        const orb = root.querySelector('.bomb-orb');
+        const ripple = root.querySelector('.bomb-ring-ripple');
+        if (orb) orb.style.animationDuration = Math.max(0.16, 0.78 - progress * 0.6) + 's';
+        if (ripple) ripple.style.animationDuration = Math.max(0.32, 1.15 - progress * 0.8) + 's';
+        const nextDelay = Math.max(120, Math.round(720 - progress * 580));
+        tickTimeout = setTimeout(scheduleTick, nextDelay);
+      }
+
+      function renderActive() {
+        const holder = usePlayers && players.length ? players[pIdx % players.length].name : null;
+        root.innerHTML = `
+          <div class="play-stage">
+            <div class="hero-card" style="min-height:300px;">
+              ${holder
+                ? `<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+                     ${App.UI.renderAvatar(holder)}
+                     <span class="badge" style="background:rgba(255,59,92,0.22);color:#fecdd3;">Sıra: ${App.UI.escapeHtml(holder)}</span>
+                   </div>`
+                : `<span class="badge" style="margin-bottom:8px;">El Değiştirme: ${passCount}</span>`}
+              <div class="bomb-visual">
+                <div class="bomb-ring-ripple"></div>
+                <div class="bomb-orb" aria-hidden="true">${App.Icons.game.hotBomb}</div>
+              </div>
+              <div class="section-label" style="margin-top:4px;">Kategori</div>
+              <div class="hero-card-question">${App.UI.escapeHtml(deck[catIdx % deck.length])}</div>
+            </div>
+            <button class="btn btn-primary btn-lg btn-block" id="hb-pass">Söyledim, Sıradakine Ver</button>
+            <div class="btn-row">
+              <button class="btn btn-secondary" id="hb-new-cat">Kategori Değiştir</button>
+              <button class="btn btn-ghost" id="hb-stop">Durdur</button>
+            </div>
+          </div>
+        `;
+        root.querySelector('#hb-pass').addEventListener('click', () => {
+          passCount++;
+          pIdx++;
+          App.Audio.tap();
+          renderActive();
+        });
+        root.querySelector('#hb-new-cat').addEventListener('click', () => {
+          catIdx++;
+          App.Audio.tap();
+          renderActive();
+        });
+        root.querySelector('#hb-stop').addEventListener('click', () => {
+          exploded = true;
+          if (tickTimeout) clearTimeout(tickTimeout);
+          renderSetup();
+        });
+      }
+
+      function explode() {
+        exploded = true;
+        if (tickTimeout) clearTimeout(tickTimeout);
+        App.UI.setCleanup(null);
+        App.Audio.explosion();
+        App.UI.burstFX(['#ff3b5c', '#ff7a1a', '#fbbf24', '#ffffff']);
+        const holder = usePlayers && players.length ? players[pIdx % players.length].name : null;
+        root.innerHTML = `
+          <div class="play-stage">
+            <div class="hero-card bomb-exploded" style="min-height:300px;">
+              <div style="width:76px;height:76px;color:#fff;margin-bottom:10px;">${App.Icons.game.hotBomb}</div>
+              <div class="hero-card-word" style="color:#fff;">BOMBA PATLADI!</div>
+              <div class="hero-card-sub" style="color:#fecdd3;font-size:1.05rem;">
+                ${holder ? `Bomba <strong>${App.UI.escapeHtml(holder)}</strong> elinde patladı!` : `Toplam ${passCount} el değiştirme sonunda patladı!`}
+              </div>
+            </div>
+            <button class="btn btn-danger btn-lg btn-block" id="hb-again">Yeni Tur Başlat</button>
+          </div>
+        `;
+        root.querySelector('#hb-again').addEventListener('click', () => {
+          App.Audio.tap();
+          renderSetup();
+        });
+      }
+
+      App.UI.setCleanup(() => {
+        exploded = true;
+        if (tickTimeout) clearTimeout(tickTimeout);
+      });
+
+      renderActive();
+      scheduleTick();
+    }
+
+    renderSetup();
+  }
+
+  // =========================================================================
+  // 4. SÜRE AJANI (TIMER IMPOSTOR — HOLD TO REVEAL)
+  // =========================================================================
+  function launchTimerImpostor(root) {
+    let selectedPackId = (App.Store.getPacks('timerImpostor')[0] || {}).id;
+    let impostorCount = 1;
+    let minTarget = 5;
+    let maxTarget = 12;
+
+    function renderSetup() {
+      App.UI.runCleanup();
+      const players = App.Store.getPlayers();
+      if (players.length < 3) {
+        root.innerHTML = `
+          <div class="panel view-enter">
+            <div class="panel-title">Süre Ajanı</div>
+            <div class="alert alert-warn">Bu modu oynamak için ortak listede en az <strong>3 oyuncu</strong> olmalı (şu an ${players.length} oyuncu var).</div>
+            <button class="btn btn-primary btn-block" id="ti-go-players">Oyuncu Ekle</button>
+          </div>
+        `;
+        root.querySelector('#ti-go-players').addEventListener('click', App.UI.renderPlayersView);
+        return;
+      }
+
+      if (players.length < 5) impostorCount = 1;
+
+      root.innerHTML = `
+        <div class="panel view-enter">
+          <div class="panel-title">Süre Ajanı Ayarları</div>
+          <div class="alert alert-info">Oyuncular: <strong>${players.map((p) => App.UI.escapeHtml(p.name)).join(', ')}</strong></div>
+          ${renderPackSelector('timerImpostor', selectedPackId)}
+          <div style="margin-bottom:12px;">
+            <span class="section-label">Ajan Sayısı</span>
+            <div class="chip-group">
+              <button type="button" class="chip ${impostorCount === 1 ? 'active' : ''}" data-imp="1">1 Ajan</button>
+              <button type="button" class="chip ${impostorCount === 2 ? 'active' : ''}" data-imp="2" ${players.length < 5 ? 'disabled' : ''}>2 Ajan (5+ kişi)</button>
+            </div>
+          </div>
+          <div style="margin-bottom:14px;">
+            <span class="section-label">Hedef Süre Aralığı</span>
+            <div class="chip-group">
+              <button type="button" class="chip ${maxTarget === 10 ? 'active' : ''}" data-range="4-10">4 – 10 sn</button>
+              <button type="button" class="chip ${maxTarget === 12 ? 'active' : ''}" data-range="5-12">5 – 12 sn</button>
+              <button type="button" class="chip ${maxTarget === 15 ? 'active' : ''}" data-range="7-15">7 – 15 sn</button>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-lg btn-block" id="ti-start">Rolleri Dağıt</button>
+        </div>
+      `;
+
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+      });
+      root.querySelectorAll('[data-imp]').forEach((b) => {
+        b.addEventListener('click', () => {
+          impostorCount = Number(b.dataset.imp);
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+      root.querySelectorAll('[data-range]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const [mn, mx] = b.dataset.range.split('-').map(Number);
+          minTarget = mn;
+          maxTarget = mx;
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+      root.querySelector('#ti-start').addEventListener('click', () => {
+        const prompts = App.Store.getPack('timerImpostor', selectedPackId)?.items || [];
+        const promptText = prompts.length ? prompts[Math.floor(Math.random() * prompts.length)] : 'Gözlerini kapat ve içinden say!';
+        const targetSeconds = minTarget + Math.floor(Math.random() * (maxTarget - minTarget + 1));
+        const shuffledIds = App.UI.shuffle(players.map((p) => p.id));
+        const impostorIds = new Set(shuffledIds.slice(0, impostorCount));
+        App.Audio.reveal();
+        runRevealPhase(players, targetSeconds, impostorIds, promptText);
+      });
+    }
+
+    function runRevealPhase(players, targetSeconds, impostorIds, promptText) {
+      let idx = 0;
+
+      function render() {
+        const player = players[idx];
+        const isImp = impostorIds.has(player.id);
+        root.innerHTML = `
+          <div class="play-stage view-enter">
+            <div class="panel" style="text-align:center;">
+              <span class="badge">Aşama 1/2 · Gizli Rol (${idx + 1}/${players.length})</span>
+              <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin:12px 0 4px;">
+                ${App.UI.renderAvatar(player.name, true)}
+                <h2 style="margin:0;font-size:1.5rem;">${App.UI.escapeHtml(player.name)}</h2>
+              </div>
+              <p style="margin:0;color:var(--text-secondary);font-size:0.84rem;">Telefonu sadece ${App.UI.escapeHtml(player.name)} tutsun!</p>
+            </div>
+
+            <div class="secret-card ${isImp ? 'impostor' : ''}" id="ti-card">
+              <div class="hold-hidden">
+                <div class="hold-ring" style="margin:0 auto 14px;">${App.Icons.fingerprint}</div>
+                <div style="font-size:1.15rem;font-weight:900;">Basılı Tutarak Gör</div>
+                <div class="hero-card-sub">Parmağını çektiğinde anında gizlenir</div>
+              </div>
+              <div class="hold-revealed hidden">
+                ${isImp
+                  ? `<div style="font-size:1.85rem;font-weight:950;color:#fb7185;">AJANSIN!</div>
+                     <div class="hero-card-sub">Hedef saniyeyi bilmiyorsun. Diğerlerini izle ve çaktırmadan tahmin et!</div>`
+                  : `<div style="font-size:0.9rem;color:#94a3b8;font-weight:800;text-transform:uppercase;">Gizli Hedef Süre</div>
+                     <div style="font-size:4.2rem;font-weight:950;color:#38bdf8;line-height:1.1;">${targetSeconds} sn</div>
+                     <div class="hero-card-sub">Aklında tut, kimseye belli etme!</div>`}
+              </div>
+            </div>
+
+            <button class="btn btn-primary btn-lg btn-block" id="ti-next" disabled>
+              ${idx + 1 < players.length ? 'Sıradaki Oyuncuya Ver' : 'Gizli Kronometreye Geç'}
+            </button>
+          </div>
+        `;
+
+        const nextBtn = root.querySelector('#ti-next');
+        bindHoldToReveal(root.querySelector('#ti-card'), () => {
+          nextBtn.disabled = false;
+        });
+
+        nextBtn.addEventListener('click', () => {
+          App.Audio.tap();
+          idx++;
+          if (idx < players.length) render();
+          else runStopwatchPhase(players, targetSeconds, impostorIds, promptText);
+        });
+      }
+
+      render();
+    }
+
+    function runStopwatchPhase(players, targetSeconds, impostorIds, promptText) {
+      let idx = 0;
+      let running = false;
+      let startMs = 0;
+      const records = [];
+
+      function render() {
+        const player = players[idx];
+        root.innerHTML = `
+          <div class="play-stage view-enter">
+            <div class="panel" style="text-align:center;">
+              <span class="badge">Aşama 2/2 · Gizli Kronometre (${idx + 1}/${players.length})</span>
+              <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin:12px 0 4px;">
+                ${App.UI.renderAvatar(player.name, true)}
+                <h2 style="margin:0;font-size:1.55rem;">${App.UI.escapeHtml(player.name)}</h2>
+              </div>
+              <p style="margin:0;color:var(--text-secondary);font-size:0.85rem;">${App.UI.escapeHtml(promptText)}</p>
+            </div>
+
+            <div class="hero-card" style="min-height:220px;">
+              <div style="width:62px;height:62px;color:${running ? '#38bdf8' : '#71717a'};margin-bottom:10px;${running ? 'animation:pulseSoft 1s infinite;' : ''}">${App.Icons.game.timerImpostor}</div>
+              <div class="hero-card-question">${running ? 'Süre İşliyor... İçinden Say!' : 'Hazırsan Başlat'}</div>
+              <div class="hero-card-sub">${running ? 'Hedefe ulaştığını düşündüğün an DURDUR butonuna bas.' : 'Kronometre gizli çalışır, ekranda saniye görünmez.'}</div>
+            </div>
+
+            ${!running
+              ? `<button class="btn btn-success btn-lg btn-block" id="ti-go">BAŞLAT</button>`
+              : `<button class="btn btn-danger btn-lg btn-block" id="ti-stop">DURDUR</button>`}
+          </div>
+        `;
+
+        if (!running) {
+          root.querySelector('#ti-go').addEventListener('click', () => {
+            running = true;
+            startMs = performance.now();
+            App.Audio.beep(true);
+            render();
+          });
+        } else {
+          root.querySelector('#ti-stop').addEventListener('click', () => {
+            const elapsedSec = (performance.now() - startMs) / 1000;
+            records.push({
+              player,
+              elapsed: elapsedSec,
+              diff: elapsedSec - targetSeconds,
+              absDiff: Math.abs(elapsedSec - targetSeconds),
+              isImpostor: impostorIds.has(player.id)
+            });
+            running = false;
+            App.Audio.correct();
+            idx++;
+            if (idx < players.length) render();
+            else renderResults(records, targetSeconds);
+          });
+        }
+      }
+
+      render();
+    }
+
+    function renderResults(records, targetSeconds) {
+      let revealImpostor = false;
+      let awarded = false;
+
+      function render() {
+        const sorted = records.slice().sort((a, b) => a.absDiff - b.absDiff);
+        const activeTeam = App.Store.getActiveTeam();
+        root.innerHTML = `
+          <div class="panel view-enter">
+            <div class="panel-title">
+              <span>Tur Sonuçları</span>
+              <span class="badge" style="background:rgba(56,189,248,0.2);color:#7dd3fc;">Hedef: ${targetSeconds}.00 sn</span>
+            </div>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Oyuncu</th>
+                  <th>Süre</th>
+                  <th>Sapma</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${sorted.map((r) => {
+                  const sign = r.diff >= 0 ? '+' : '';
+                  const color = r.absDiff <= 0.6 ? '#4ade80' : r.absDiff <= 1.8 ? '#fbbf24' : '#fb7185';
+                  return `
+                    <tr>
+                      <td>
+                        <div style="display:flex;align-items:center;gap:8px;">
+                          ${App.UI.renderAvatar(r.player.name)}
+                          <strong>${App.UI.escapeHtml(r.player.name)}</strong>
+                          ${revealImpostor && r.isImpostor ? '<span class="badge" style="background:#e11d48;color:#fff;">AJAN</span>' : ''}
+                        </div>
+                      </td>
+                      <td style="font-variant-numeric:tabular-nums;font-weight:700;">${r.elapsed.toFixed(2)} sn</td>
+                      <td style="font-variant-numeric:tabular-nums;font-weight:900;color:${color};">${sign}${r.diff.toFixed(2)} sn</td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+
+            <div class="list-stack" style="margin-top:16px;">
+              ${!revealImpostor
+                ? `<button class="btn btn-danger btn-block" id="ti-reveal-imp">Ajanı Açıkla</button>`
+                : `<div class="alert alert-info">Ajan(lar): <strong>${records.filter((r) => r.isImpostor).map((r) => App.UI.escapeHtml(r.player.name)).join(', ')}</strong></div>
+                   ${!awarded ? `<button class="btn btn-success btn-block" id="ti-award">+1 Puan (${App.UI.escapeHtml(activeTeam.name)})</button>` : ''}`}
+              <button class="btn btn-primary btn-block" id="ti-again">Yeni Tur Oyna</button>
+            </div>
+          </div>
+        `;
+
+        const revBtn = root.querySelector('#ti-reveal-imp');
+        if (revBtn) {
+          revBtn.addEventListener('click', () => {
+            revealImpostor = true;
+            App.Audio.reveal();
+            App.UI.burstFX(['#ff3b5c', '#38bdf8', '#fbbf24']);
+            render();
+          });
+        }
+        const awardBtn = root.querySelector('#ti-award');
+        if (awardBtn) {
+          awardBtn.addEventListener('click', () => {
+            App.Store.addScore(activeTeam.id, 1);
+            awarded = true;
+            App.Audio.correct();
+            App.UI.toast(`${activeTeam.name} +1 puan kazandı!`, 'success');
+            render();
+          });
+        }
+        root.querySelector('#ti-again').addEventListener('click', () => {
+          App.Audio.tap();
+          renderSetup();
+        });
+      }
+
+      render();
+    }
+
+    renderSetup();
+  }
+
+  // =========================================================================
+  // 5. DOĞRULUK MU CESARET Mİ? (TRUTH OR DARE)
+  // =========================================================================
+  function launchTruthOrDare(root) {
+    let selectedPackId = (App.Store.getPacks('truthOrDare')[0] || {}).id;
+    let levelFilter = 'all';
+    let randomOrder = false;
+    let playerIndex = 0;
+    let currentCard = null;
+    let usedIndexes = new Set();
+
+    function getCurrentPlayerName() {
+      const players = App.Store.getPlayers();
+      if (!players.length) return null;
+      return players[playerIndex % players.length].name;
+    }
+
+    function pickCard(type) {
+      const items = checkPackItems('truthOrDare', selectedPackId);
+      if (!items) return;
+      const pool = items
+        .map((item, idx) => ({ item, idx }))
+        .filter(({ item }) => item.type === type && (levelFilter === 'all' || item.level === levelFilter));
+
+      if (!pool.length) {
+        App.Audio.error();
+        App.UI.toast('Bu filtrede soru kalmadı! Seviyeyi "Hepsi" yap veya editörden ekle.', 'warn');
+        return;
+      }
+
+      let fresh = pool.filter(({ idx }) => !usedIndexes.has(idx));
+      if (!fresh.length) {
+        usedIndexes.clear();
+        fresh = pool;
+      }
+      const chosen = fresh[Math.floor(Math.random() * fresh.length)];
+      usedIndexes.add(chosen.idx);
+      currentCard = chosen.item;
+      App.Audio.reveal();
+      render();
+    }
+
+    function nextPlayer() {
+      const players = App.Store.getPlayers();
+      if (players.length > 1) {
+        if (randomOrder) {
+          let next = playerIndex;
+          while (next === playerIndex) {
+            next = Math.floor(Math.random() * players.length);
+          }
+          playerIndex = next;
+        } else {
+          playerIndex = (playerIndex + 1) % players.length;
+        }
+      }
+      currentCard = null;
+      App.Audio.tap();
+      render();
+    }
+
+    function render() {
+      const playerName = getCurrentPlayerName();
+      root.innerHTML = `
+        <div class="play-stage view-enter">
+          <div class="panel" style="margin-bottom:0;">
+            ${renderPackSelector('truthOrDare', selectedPackId)}
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div class="chip-group">
+                <button class="chip ${levelFilter === 'all' ? 'active' : ''}" data-lvl="all">Hepsi</button>
+                <button class="chip ${levelFilter === 'mild' ? 'active' : ''}" data-lvl="mild">Hafif</button>
+                <button class="chip ${levelFilter === 'bold' ? 'active' : ''}" data-lvl="bold">İddialı</button>
+              </div>
+              <button class="btn btn-sm btn-secondary" id="tod-order">${randomOrder ? 'Rastgele Sıra' : 'Sırayla'}</button>
+            </div>
+          </div>
+
+          ${!currentCard
+            ? `<div class="hero-card" style="min-height:250px;">
+                 ${playerName
+                   ? `<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
+                        ${App.UI.renderAvatar(playerName, true)}
+                        <span class="badge" style="font-size:0.86rem;background:rgba(251,191,36,0.18);color:#fde68a;">Sıra: ${App.UI.escapeHtml(playerName)}</span>
+                      </div>`
+                   : `<span class="badge" style="margin-bottom:12px;">Serbest Mod</span>`}
+                 <div class="hero-card-question">Hangisini Seçiyorsun?</div>
+                 <div class="hero-card-sub">Doğruluk mu, yoksa Cesaret mi?</div>
+               </div>
+               <div class="btn-row">
+                 <button class="btn btn-primary btn-lg" id="tod-truth">DOĞRULUK</button>
+                 <button class="btn btn-danger btn-lg" id="tod-dare">CESARET</button>
+               </div>`
+            : `<div class="deck-stage">
+                 <div class="deck-ghost g1"></div>
+                 <div class="swipe-card" id="tod-swipe-card" style="border-color:${currentCard.type === 'truth' ? 'rgba(124,92,255,0.55)' : 'rgba(255,59,92,0.55)'};">
+                   <div class="swipe-stamp right">TAMAM</div>
+                   <div class="swipe-stamp left pass-orange">GEÇ</div>
+                   <span class="badge" style="margin-bottom:14px;background:${currentCard.type === 'truth' ? '#6d4aff' : '#e11d48'};color:#fff;">
+                     ${currentCard.type === 'truth' ? 'DOĞRULUK' : 'CESARET'} · ${currentCard.level === 'bold' ? 'İddialı' : 'Hafif'}
+                   </span>
+                   <div class="hero-card-question">${App.UI.escapeHtml(currentCard.text)}</div>
+                   <div class="swipe-hint-row">
+                     <span>← Kaydırarak Geç</span>
+                     <span>Tamamlandı →</span>
+                   </div>
+                 </div>
+               </div>
+               <button class="btn btn-success btn-lg btn-block" id="tod-next">Tamamlandı · Sıradaki Kişi</button>`}
+        </div>
+      `;
+
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+        usedIndexes.clear();
+        currentCard = null;
+        render();
+      });
+      root.querySelectorAll('[data-lvl]').forEach((b) => {
+        b.addEventListener('click', () => {
+          levelFilter = b.dataset.lvl;
+          App.Audio.tap();
+          render();
+        });
+      });
+      root.querySelector('#tod-order').addEventListener('click', () => {
+        randomOrder = !randomOrder;
+        App.Audio.tap();
+        render();
+      });
+
+      const tBtn = root.querySelector('#tod-truth');
+      const dBtn = root.querySelector('#tod-dare');
+      const nBtn = root.querySelector('#tod-next');
+      if (tBtn) tBtn.addEventListener('click', () => pickCard('truth'));
+      if (dBtn) dBtn.addEventListener('click', () => pickCard('dare'));
+      if (currentCard) {
+        const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#tod-swipe-card'), {
+          leftColorRgb: '249, 115, 22',
+          onSwipe(dir) {
+            if (dir === 'right') {
+              App.Audio.correct();
+              App.UI.burstFX(['#22c55e', '#7c5cff', '#fbbf24']);
+            }
+            nextPlayer();
+          }
+        });
+        if (nBtn) nBtn.addEventListener('click', () => swipeCtrl.trigger('right'));
+      }
+    }
+
+    render();
+  }
+
+  // =========================================================================
+  // 6. O MU BU MU? (THIS OR THAT)
+  // =========================================================================
+  function launchThisOrThat(root) {
+    let selectedPackId = (App.Store.getPacks('thisOrThat')[0] || {}).id;
+    let deck = App.UI.shuffle(App.Store.getPack('thisOrThat', selectedPackId)?.items || []);
+    let idx = 0;
+    let picked = null;
+
+    function render() {
+      const current = deck[idx % Math.max(1, deck.length)];
+      root.innerHTML = `
+        <div class="play-stage">
+          <div class="panel" style="margin-bottom:0;">
+            ${renderPackSelector('thisOrThat', selectedPackId)}
+          </div>
+          ${!current
+            ? `<div class="alert alert-warn">Bu paket boş. Başka paket seç veya Paketlerim sekmesinden soru ekle.</div>`
+            : `<div style="display:flex;flex-direction:column;">
+                 <button class="tot-option tot-a ${picked === 'a' ? 'selected' : picked === 'b' ? 'dimmed' : ''}" id="tot-a">
+                   <span>${App.UI.escapeHtml(current.a)}</span>
+                 </button>
+                 <div class="vs-pill">VS</div>
+                 <button class="tot-option tot-b ${picked === 'b' ? 'selected' : picked === 'a' ? 'dimmed' : ''}" id="tot-b">
+                   <span>${App.UI.escapeHtml(current.b)}</span>
+                 </button>
+               </div>
+               <button class="btn ${picked ? 'btn-success' : 'btn-secondary'} btn-lg btn-block" id="tot-next">Sıradaki İkilem</button>`}
+        </div>
+      `;
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+        deck = App.UI.shuffle(App.Store.getPack('thisOrThat', selectedPackId)?.items || []);
+        idx = 0;
+        picked = null;
+        render();
+      });
+      if (current) {
+        root.querySelector('#tot-a').addEventListener('click', (e) => {
+          picked = 'a';
+          App.Audio.correct();
+          App.UI.burstFX(['#3b82f6', '#818cf8', '#fde047'], e.clientX, e.clientY);
+          render();
+        });
+        root.querySelector('#tot-b').addEventListener('click', (e) => {
+          picked = 'b';
+          App.Audio.correct();
+          App.UI.burstFX(['#ec4899', '#f43f5e', '#fde047'], e.clientX, e.clientY);
+          render();
+        });
+        root.querySelector('#tot-next').addEventListener('click', () => {
+          idx++;
+          picked = null;
+          App.Audio.tap();
+          render();
+        });
+      }
+    }
+
+    render();
+  }
+
+  // =========================================================================
+  // 7. RED FLAG / GREEN FLAG (3-WAY PHYSICS SWIPE DECK)
+  // =========================================================================
+  function launchRedGreenFlag(root) {
+    let selectedPackId = (App.Store.getPacks('redGreenFlag')[0] || {}).id;
+    let deck = App.UI.shuffle(App.Store.getPack('redGreenFlag', selectedPackId)?.items || []);
+    let idx = 0;
+    const stats = { red: 0, beige: 0, green: 0 };
+
+    function render() {
+      const text = deck[idx % Math.max(1, deck.length)];
+      root.innerHTML = `
+        <div class="play-stage">
+          <div class="panel" style="margin-bottom:0;">
+            ${renderPackSelector('redGreenFlag', selectedPackId)}
+            <div style="display:flex;justify-content:space-around;font-size:0.84rem;font-weight:900;">
+              <span style="color:#ff5470;">RED: ${stats.red}</span>
+              <span style="color:#fde047;">BEIGE: ${stats.beige}</span>
+              <span style="color:#4ade80;">GREEN: ${stats.green}</span>
+            </div>
+          </div>
+
+          ${!text
+            ? `<div class="alert alert-warn">Seçili paket boş!</div>`
+            : `<div class="deck-stage">
+                 <div class="deck-ghost g2"></div>
+                 <div class="deck-ghost g1"></div>
+                 <div class="swipe-card" id="flag-card">
+                   <div class="swipe-stamp right">GREEN FLAG</div>
+                   <div class="swipe-stamp left">RED FLAG</div>
+                   <div class="swipe-stamp up">BEIGE FLAG</div>
+                   <div class="hero-card-question" style="margin-top:auto;">${App.UI.escapeHtml(text)}</div>
+                   <div class="swipe-hint-row">
+                     <span>← Red</span>
+                     <span>↑ Beige</span>
+                     <span>Green →</span>
+                   </div>
+                 </div>
+               </div>
+               <div class="btn-row-3">
+                 <button class="btn btn-danger" id="btn-red">Red Flag</button>
+                 <button class="btn btn-warning" id="btn-beige">Beige</button>
+                 <button class="btn btn-success" id="btn-green">Green Flag</button>
+               </div>`}
+        </div>
+      `;
+
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+        deck = App.UI.shuffle(App.Store.getPack('redGreenFlag', selectedPackId)?.items || []);
+        idx = 0;
+        render();
+      });
+
+      if (text) {
+        const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#flag-card'), {
+          allowUp: true,
+          leftColorRgb: '255, 59, 92',
+          onSwipe(dir) {
+            if (dir === 'right') {
+              stats.green++;
+              App.Audio.correct();
+              App.UI.burstFX(['#22c55e', '#4ade80', '#ffffff']);
+            } else if (dir === 'left') {
+              stats.red++;
+              App.Audio.pass();
+            } else {
+              stats.beige++;
+              App.Audio.tap();
+            }
+            idx++;
+            render();
+          }
+        });
+
+        root.querySelector('#btn-red').addEventListener('click', () => swipeCtrl.trigger('left'));
+        root.querySelector('#btn-beige').addEventListener('click', () => swipeCtrl.trigger('up'));
+        root.querySelector('#btn-green').addEventListener('click', () => swipeCtrl.trigger('right'));
+      }
+    }
+
+    render();
+  }
+
+  // =========================================================================
+  // 8. AJAN KİM? (WHO'S THE SPY — HOLD TO REVEAL)
+  // =========================================================================
+  function launchWhoIsSpy(root) {
+    let selectedPackId = (App.Store.getPacks('whoIsSpy')[0] || {}).id;
+    let useSharedPlayers = App.Store.getPlayers().length >= 3;
+    let manualCount = 5;
+    let spyCount = 1;
+    let decoyMode = false;
+
+    function renderSetup() {
+      App.UI.runCleanup();
+      const shared = App.Store.getPlayers();
+      if (useSharedPlayers && shared.length < 3) useSharedPlayers = false;
+      const totalPlayers = useSharedPlayers ? shared.length : manualCount;
+      if (totalPlayers < 5) spyCount = 1;
+
+      root.innerHTML = `
+        <div class="panel view-enter">
+          <div class="panel-title">Ajan Kim? Ayarları</div>
+          ${renderPackSelector('whoIsSpy', selectedPackId)}
+
+          <div style="margin-bottom:12px;">
+            <span class="section-label">Oyuncu Kaynağı</span>
+            <div class="chip-group">
+              <button class="chip ${useSharedPlayers ? 'active' : ''}" id="spy-src-shared" ${shared.length < 3 ? 'disabled' : ''}>Ortak Liste (${shared.length})</button>
+              <button class="chip ${!useSharedPlayers ? 'active' : ''}" id="spy-src-manual">Sayıyla Oyna (3–10)</button>
+            </div>
+          </div>
+
+          ${!useSharedPlayers ? `
+            <div style="margin-bottom:12px;">
+              <span class="section-label">Oyuncu Sayısı: ${manualCount}</span>
+              <div class="chip-group">
+                ${[3, 4, 5, 6, 7, 8, 9, 10].map((n) => `<button class="chip ${manualCount === n ? 'active' : ''}" data-pcount="${n}">${n}</button>`).join('')}
+              </div>
+            </div>
+          ` : `<div class="alert alert-info">Oyuncular: <strong>${shared.map((p) => App.UI.escapeHtml(p.name)).join(', ')}</strong></div>`}
+
+          <div style="margin-bottom:12px;">
+            <span class="section-label">Ajan Sayısı</span>
+            <div class="chip-group">
+              <button class="chip ${spyCount === 1 ? 'active' : ''}" data-scount="1">1 Ajan</button>
+              <button class="chip ${spyCount === 2 ? 'active' : ''}" data-scount="2" ${totalPlayers < 5 ? 'disabled' : ''}>2 Ajan (5+ kişi)</button>
+            </div>
+          </div>
+
+          <div class="toggle-row">
+            <div>
+              <strong>Benzer Kelime Modu</strong>
+              <div style="font-size:0.78rem;color:var(--text-secondary);">Açıksa ajan "AJANSIN!" yerine benzer bir kelime görür</div>
+            </div>
+            <button class="switch ${decoyMode ? 'on' : ''}" id="spy-decoy"></button>
+          </div>
+
+          <button class="btn btn-primary btn-lg btn-block" style="margin-top:14px;" id="spy-start">Kartları Dağıt</button>
+        </div>
+      `;
+
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+      });
+      root.querySelector('#spy-src-shared').addEventListener('click', () => {
+        useSharedPlayers = true;
+        App.Audio.tap();
+        renderSetup();
+      });
+      root.querySelector('#spy-src-manual').addEventListener('click', () => {
+        useSharedPlayers = false;
+        App.Audio.tap();
+        renderSetup();
+      });
+      root.querySelectorAll('[data-pcount]').forEach((b) => {
+        b.addEventListener('click', () => {
+          manualCount = Number(b.dataset.pcount);
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+      root.querySelectorAll('[data-scount]').forEach((b) => {
+        b.addEventListener('click', () => {
+          spyCount = Number(b.dataset.scount);
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+      root.querySelector('#spy-decoy').addEventListener('click', () => {
+        decoyMode = !decoyMode;
+        App.Audio.tap();
+        renderSetup();
+      });
+
+      root.querySelector('#spy-start').addEventListener('click', () => {
+        const items = checkPackItems('whoIsSpy', selectedPackId);
+        if (!items) return;
+        const pair = items[Math.floor(Math.random() * items.length)];
+        const names = useSharedPlayers
+          ? shared.map((p) => p.name)
+          : Array.from({ length: manualCount }, (_, i) => `Oyuncu ${i + 1}`);
+        const indices = App.UI.shuffle(names.map((_, i) => i));
+        const spySet = new Set(indices.slice(0, spyCount));
+        App.Audio.reveal();
+        runPassCards(names, spySet, pair);
+      });
+    }
+
+    function runPassCards(names, spySet, pair) {
+      let idx = 0;
+
+      function render() {
+        const isSpy = spySet.has(idx);
+        root.innerHTML = `
+          <div class="play-stage view-enter">
+            <div class="panel" style="text-align:center;">
+              <span class="badge">Gizli Kart (${idx + 1}/${names.length})</span>
+              <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin:12px 0 4px;">
+                ${App.UI.renderAvatar(names[idx], true)}
+                <h2 style="margin:0;font-size:1.5rem;">${App.UI.escapeHtml(names[idx])}</h2>
+              </div>
+              <p style="margin:0;color:var(--text-secondary);font-size:0.84rem;">Kimse bakmadan karta basılı tut!</p>
+            </div>
+
+            <div class="secret-card ${isSpy && !decoyMode ? 'impostor' : ''}" id="spy-card">
+              <div class="hold-hidden">
+                <div class="hold-ring" style="margin:0 auto 14px;">${App.Icons.fingerprint}</div>
+                <div style="font-size:1.15rem;font-weight:900;">Basılı Tutarak Gör</div>
+                <div class="hero-card-sub">Bıraktığında kart tekrar kapanır</div>
+              </div>
+              <div class="hold-revealed hidden">
+                ${isSpy
+                  ? (decoyMode
+                    ? `<div style="font-size:0.86rem;color:#94a3b8;font-weight:800;text-transform:uppercase;">Gizli Kelimen</div>
+                       <div class="hero-card-word" style="color:#38bdf8;">${App.UI.escapeHtml(pair.decoy)}</div>
+                       <div class="hero-card-sub">Dikkatli dinle, acaba herkesin kelimesi aynı mı?</div>`
+                    : `<div class="hero-card-word" style="color:#fb7185;">AJANSIN!</div>
+                       <div class="hero-card-sub">Kelimeyi bilmiyorsun. İpuçlarını dinleyip kendini gizle!</div>`)
+                  : `<div style="font-size:0.86rem;color:#94a3b8;font-weight:800;text-transform:uppercase;">Gizli Kelimen</div>
+                     <div class="hero-card-word" style="color:#4ade80;">${App.UI.escapeHtml(pair.word)}</div>
+                     <div class="hero-card-sub">Çok açık etmeden ipucu ver!</div>`}
+              </div>
+            </div>
+
+            <button class="btn btn-primary btn-lg btn-block" id="spy-next" disabled>
+              ${idx + 1 < names.length ? 'Sıradakine Ver' : 'Oylama Ekranına Geç'}
+            </button>
+          </div>
+        `;
+
+        const nextBtn = root.querySelector('#spy-next');
+        bindHoldToReveal(root.querySelector('#spy-card'), () => {
+          nextBtn.disabled = false;
+        });
+
+        nextBtn.addEventListener('click', () => {
+          App.Audio.tap();
+          idx++;
+          if (idx < names.length) render();
+          else runVoting(names, spySet, pair);
+        });
+      }
+
+      render();
+    }
+
+    function runVoting(names, spySet, pair) {
+      let eliminated = new Set();
+      let awarded = false;
+
+      function render(lastVoted) {
+        const remainingSpies = [...spySet].filter((i) => !eliminated.has(i));
+        const spiesFound = remainingSpies.length === 0;
+        const activeTeam = App.Store.getActiveTeam();
+
+        root.innerHTML = `
+          <div class="play-stage view-enter">
+            <div class="panel">
+              <div class="panel-title">Oylama Ekranı</div>
+              <p style="margin:0 0 12px;font-size:0.86rem;color:var(--text-secondary);">Herkes tek kelimelik ipucunu verdikten sonra şüphelendiğiniz kişiye dokunun.</p>
+              ${lastVoted !== undefined ? `
+                <div class="alert ${spySet.has(lastVoted) ? 'alert-info' : 'alert-danger'}">
+                  <strong>${App.UI.escapeHtml(names[lastVoted])}</strong> ${spySet.has(lastVoted) ? 'AJANDI! Harika tahmin!' : 'Masumdu! Ajan hâlâ aranızda...'}
+                </div>
+              ` : ''}
+
+              ${spiesFound ? `
+                <div class="hero-card" style="min-height:165px;margin-bottom:14px;">
+                  <div class="hero-card-question" style="color:#4ade80;">Tüm Ajanlar Yakalandı!</div>
+                  <div class="hero-card-sub">Kelime: <strong>${App.UI.escapeHtml(pair.word)}</strong>${decoyMode ? ` · Ajan Kelimesi: <strong>${App.UI.escapeHtml(pair.decoy)}</strong>` : ''}</div>
+                </div>
+                <div class="list-stack">
+                  ${!awarded ? `<button class="btn btn-success btn-block" id="spy-award">+1 Puan (${App.UI.escapeHtml(activeTeam.name)})</button>` : ''}
+                  <button class="btn btn-primary btn-lg btn-block" id="spy-new">Yeni Tur Başlat</button>
+                </div>
+              ` : `
+                <div class="list-stack" style="margin-bottom:14px;">
+                  ${names.map((name, i) => `
+                    <button class="list-item" data-vote="${i}" ${eliminated.has(i) ? 'disabled style="opacity:0.42;"' : ''}>
+                      <div style="display:flex;align-items:center;gap:10px;">
+                        ${App.UI.renderAvatar(name)}
+                        <strong>${App.UI.escapeHtml(name)}</strong>
+                      </div>
+                      <span class="badge">${eliminated.has(i) ? (spySet.has(i) ? 'Ajan (Elendi)' : 'Masum') : 'Oyla'}</span>
+                    </button>
+                  `).join('')}
+                </div>
+                <button class="btn btn-secondary btn-block" id="spy-reveal-all">Ajanları Göster & Bitir</button>
+              `}
+            </div>
+          </div>
+        `;
+
+        root.querySelectorAll('[data-vote]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const target = Number(btn.dataset.vote);
+            eliminated.add(target);
+            if (spySet.has(target)) {
+              App.Audio.correct();
+              App.UI.burstFX(['#22c55e', '#7c5cff', '#fbbf24']);
+            } else {
+              App.Audio.error();
+            }
+            render(target);
+          });
+        });
+
+        const revAll = root.querySelector('#spy-reveal-all');
+        if (revAll) {
+          revAll.addEventListener('click', () => {
+            spySet.forEach((i) => eliminated.add(i));
+            App.Audio.reveal();
+            render();
+          });
+        }
+        const awardBtn = root.querySelector('#spy-award');
+        if (awardBtn) {
+          awardBtn.addEventListener('click', () => {
+            App.Store.addScore(activeTeam.id, 1);
+            awarded = true;
+            App.Audio.correct();
+            App.UI.toast(`${activeTeam.name} +1 puan kazandı!`, 'success');
+            render();
+          });
+        }
+        const newBtn = root.querySelector('#spy-new');
+        if (newBtn) {
+          newBtn.addEventListener('click', () => {
+            App.Audio.tap();
+            renderSetup();
+          });
+        }
+      }
+
+      render();
+    }
+
+    renderSetup();
+  }
+
+  // =========================================================================
+  // 9. EN ÇOK KİM? (MOST LIKELY TO — SWIPEABLE CARD DECK)
+  // =========================================================================
+  function launchMostLikelyTo(root) {
+    let selectedPackId = (App.Store.getPacks('mostLikelyTo')[0] || {}).id;
+    let deck = App.UI.shuffle(App.Store.getPack('mostLikelyTo', selectedPackId)?.items || []);
+    let idx = 0;
+
+    function render() {
+      const q = deck[idx % Math.max(1, deck.length)];
+      root.innerHTML = `
+        <div class="play-stage">
+          <div class="panel" style="margin-bottom:0;">
+            ${renderPackSelector('mostLikelyTo', selectedPackId)}
+          </div>
+          ${!q
+            ? `<div class="alert alert-warn">Seçili paket boş!</div>`
+            : `<div class="deck-stage">
+                 <div class="deck-ghost g2"></div>
+                 <div class="deck-ghost g1"></div>
+                 <div class="swipe-card" id="mlt-card" style="background:linear-gradient(155deg,#3b0764 0%,#161229 100%);border-color:rgba(236,72,153,0.38);">
+                   <div class="swipe-stamp right">SONRAKİ</div>
+                   <div class="swipe-stamp left pass-orange">SONRAKİ</div>
+                   <span class="badge" style="margin-bottom:14px;">3... 2... 1... Göster! · ${(idx % deck.length) + 1}/${deck.length}</span>
+                   <div class="hero-card-question">${App.UI.escapeHtml(q)}</div>
+                   <div class="swipe-hint-row">
+                     <span>← Kaydır</span>
+                     <span>Kaydır →</span>
+                   </div>
+                 </div>
+               </div>
+               <div class="btn-row">
+                 <button class="btn btn-secondary btn-lg" id="mlt-shuffle">Karıştır</button>
+                 <button class="btn btn-primary btn-lg" id="mlt-next">Sıradaki Kart</button>
+               </div>`}
+        </div>
+      `;
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+        deck = App.UI.shuffle(App.Store.getPack('mostLikelyTo', selectedPackId)?.items || []);
+        idx = 0;
+        render();
+      });
+      if (q) {
+        const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#mlt-card'), {
+          leftColorRgb: '236, 72, 153',
+          onSwipe() {
+            idx++;
+            App.Audio.tap();
+            render();
+          }
+        });
+        root.querySelector('#mlt-next').addEventListener('click', () => swipeCtrl.trigger('right'));
+        root.querySelector('#mlt-shuffle').addEventListener('click', () => {
+          deck = App.UI.shuffle(deck);
+          idx = 0;
+          App.Audio.reveal();
+          render();
+        });
+      }
+    }
+
+    render();
+  }
+
+  // =========================================================================
+  // 10. 20$ AÇIK ARTIRMA (2 TAKIM REKABETİ — AUCTION DRAFT)
+  // =========================================================================
+  function launchDraft20(root) {
+    let selectedPackId = (App.Store.getPacks('draft20')[0] || {}).id;
+    let selectedThemeIdx = -1; // -1 = Rastgele
+    let startingBudget = 20;
+    let itemCount = 10;
+    let teamAIdx = 0;
+    let teamBIdx = 1;
+
+    function renderSetup() {
+      App.UI.runCleanup();
+      const teams = App.Store.getTeams();
+      if (teamAIdx >= teams.length) teamAIdx = 0;
+      if (teamBIdx >= teams.length || teamBIdx === teamAIdx) teamBIdx = (teamAIdx + 1) % teams.length;
+      const themes = App.Store.getPack('draft20', selectedPackId)?.items || [];
+
+      root.innerHTML = `
+        <div class="panel view-enter">
+          <div class="panel-title">20$ Açık Artırma Ayarları</div>
+          ${renderPackSelector('draft20', selectedPackId)}
+
+          <div style="margin-bottom:12px;">
+            <label class="section-label" for="auc-theme">Tema Seçimi (${themes.length} Tema)</label>
+            <select id="auc-theme" class="select">
+              <option value="-1" ${selectedThemeIdx === -1 ? 'selected' : ''}>Rastgele Sürpriz Tema</option>
+              ${themes.map((t, i) => `<option value="${i}" ${selectedThemeIdx === i ? 'selected' : ''}>${App.UI.escapeHtml(t.theme)}</option>`).join('')}
+            </select>
+          </div>
+
+          <div class="btn-row" style="margin-bottom:12px;">
+            <div>
+              <label class="section-label" for="auc-t1">1. Takım</label>
+              <select id="auc-t1" class="select">
+                ${teams.map((t, i) => `<option value="${i}" ${i === teamAIdx ? 'selected' : ''}>${App.UI.escapeHtml(t.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="section-label" for="auc-t2">2. Takım</label>
+              <select id="auc-t2" class="select">
+                ${teams.map((t, i) => `<option value="${i}" ${i === teamBIdx ? 'selected' : ''}>${App.UI.escapeHtml(t.name)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div style="margin-bottom:12px;">
+            <span class="section-label">Takım Başı Bütçe</span>
+            <div class="chip-group">
+              ${[15, 20, 25, 30].map((b) => `<button type="button" class="chip ${startingBudget === b ? 'active' : ''}" data-bud="${b}">${b}$</button>`).join('')}
+            </div>
+          </div>
+
+          <div style="margin-bottom:14px;">
+            <span class="section-label">Açık Artırmaya Çıkacak Ürün Sayısı</span>
+            <div class="chip-group">
+              ${[8, 10, 12].map((cnt) => `<button type="button" class="chip ${itemCount === cnt ? 'active' : ''}" data-cnt="${cnt}">${cnt} Ürün</button>`).join('')}
+            </div>
+          </div>
+
+          <div class="alert alert-info">
+            Ürünler önceden listelenmez, <strong>tek tek sahneye çıkar</strong>! İki takım fiyat artırarak kapışır; finalde kurduğunuz kadroları karşılaştırıp kazananı siz seçersiniz.
+          </div>
+          <button class="btn btn-success btn-lg btn-block" id="auc-start">Açık Artırmayı Başlat</button>
+        </div>
+      `;
+
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+        selectedThemeIdx = -1;
+        renderSetup();
+      });
+      root.querySelector('#auc-theme').addEventListener('change', (e) => {
+        selectedThemeIdx = Number(e.target.value);
+      });
+      root.querySelector('#auc-t1').addEventListener('change', (e) => {
+        teamAIdx = Number(e.target.value);
+        if (teamAIdx === teamBIdx) teamBIdx = (teamAIdx + 1) % teams.length;
+        renderSetup();
+      });
+      root.querySelector('#auc-t2').addEventListener('change', (e) => {
+        teamBIdx = Number(e.target.value);
+        if (teamBIdx === teamAIdx) teamAIdx = (teamBIdx + 1) % teams.length;
+        renderSetup();
+      });
+      root.querySelectorAll('[data-bud]').forEach((b) => {
+        b.addEventListener('click', () => {
+          startingBudget = Number(b.dataset.bud);
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+      root.querySelectorAll('[data-cnt]').forEach((b) => {
+        b.addEventListener('click', () => {
+          itemCount = Number(b.dataset.cnt);
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+
+      root.querySelector('#auc-start').addEventListener('click', () => {
+        const items = checkPackItems('draft20', selectedPackId);
+        if (!items) return;
+        const themeObj = selectedThemeIdx >= 0 && items[selectedThemeIdx]
+          ? items[selectedThemeIdx]
+          : items[Math.floor(Math.random() * items.length)];
+        const pool = App.UI.shuffle(themeObj.options || []).slice(0, Math.min(itemCount, (themeObj.options || []).length));
+        if (!pool.length) {
+          App.UI.toast('Bu temada açık artırma ürünü yok!', 'warn');
+          return;
+        }
+        App.Audio.beep(true);
+        runAuction(themeObj.theme, pool, teams[teamAIdx], teams[teamBIdx]);
+      });
+    }
+
+    function runAuction(themeTitle, lotQueue, team1Meta, team2Meta) {
+      const state = {
+        lotIndex: 0,
+        currentBid: 0,
+        leadingTeam: null, // 0 or 1
+        bidHistory: [],
+        rosters: [
+          { meta: team1Meta, budget: startingBudget, items: [] },
+          { meta: team2Meta, budget: startingBudget, items: [] }
+        ]
+      };
+
+      function placeBid(teamSlot, increment) {
+        const nextAmount = state.currentBid + increment;
+        const team = state.rosters[teamSlot];
+        if (nextAmount > team.budget) {
+          App.Audio.error();
+          App.UI.toast(`${team.meta.name} bütçesi yetmiyor! (Kalan: ${team.budget}$)`, 'warn');
+          return;
+        }
+        state.bidHistory.push({ bid: state.currentBid, leader: state.leadingTeam });
+        state.currentBid = nextAmount;
+        state.leadingTeam = teamSlot;
+        App.Audio.beep(increment > 1);
+        renderAuction();
+      }
+
+      function undoBid() {
+        if (!state.bidHistory.length) return;
+        const prev = state.bidHistory.pop();
+        state.currentBid = prev.bid;
+        state.leadingTeam = prev.leader;
+        App.Audio.tap();
+        renderAuction();
+      }
+
+      function settleLot() {
+        const lot = lotQueue[state.lotIndex];
+        if (state.leadingTeam !== null && state.currentBid > 0) {
+          const winner = state.rosters[state.leadingTeam];
+          winner.budget -= state.currentBid;
+          winner.items.push({
+            name: lot.name,
+            tag: lot.tag || '',
+            desc: lot.desc || '',
+            price: state.currentBid
+          });
+          App.Audio.correct();
+          App.UI.burstFX([winner.meta.color, '#fbbf24', '#ffffff']);
+          App.UI.toast(`${lot.name} → ${winner.meta.name} (${state.currentBid}$)`, 'success');
+        } else {
+          App.Audio.pass();
+          App.UI.toast(`${lot.name} pas geçildi.`, 'info');
+        }
+
+        state.lotIndex++;
+        state.currentBid = 0;
+        state.leadingTeam = null;
+        state.bidHistory = [];
+
+        const bothBroke = state.rosters[0].budget <= 0 && state.rosters[1].budget <= 0;
+        if (state.lotIndex >= lotQueue.length || bothBroke) {
+          renderFinalVerdict(themeTitle, state.rosters);
+        } else {
+          renderAuction();
+        }
+      }
+
+      function renderAuction() {
+        const lot = lotQueue[state.lotIndex];
+        const t0 = state.rosters[0];
+        const t1 = state.rosters[1];
+        const leaderName = state.leadingTeam !== null ? state.rosters[state.leadingTeam].meta.name : null;
+        const leaderColor = state.leadingTeam !== null ? state.rosters[state.leadingTeam].meta.color : null;
+
+        const renderTeamBox = (slot, team) => {
+          const isLeading = state.leadingTeam === slot;
+          const canPlus1 = !isLeading && (state.currentBid + 1) <= team.budget;
+          const canPlus2 = !isLeading && (state.currentBid + 2) <= team.budget;
+          const canPlus5 = !isLeading && (state.currentBid + 5) <= team.budget;
+          return `
+            <div class="auction-team-controls" style="border-color:${isLeading ? team.meta.color : 'var(--border-subtle)'};">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span style="display:flex;align-items:center;gap:6px;font-weight:900;font-size:0.86rem;min-width:0;">
+                  <span class="team-dot" style="background:${team.meta.color};"></span>
+                  <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${App.UI.escapeHtml(team.meta.name)}</span>
+                </span>
+              </div>
+              <button class="btn btn-sm btn-block" data-bid="${slot}" data-inc="1" ${!canPlus1 ? 'disabled' : ''} style="background:${team.meta.color};color:#fff;">
+                +1$ (${state.currentBid + 1}$)
+              </button>
+              <div class="btn-row" style="gap:6px;">
+                <button class="btn btn-sm btn-secondary" data-bid="${slot}" data-inc="2" ${!canPlus2 ? 'disabled' : ''}>+2$</button>
+                <button class="btn btn-sm btn-secondary" data-bid="${slot}" data-inc="5" ${!canPlus5 ? 'disabled' : ''}>+5$</button>
+              </div>
+            </div>
+          `;
+        };
+
+        root.innerHTML = `
+          <div class="play-stage">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span class="badge" style="background:rgba(124,92,255,0.2);color:#c4b5fd;">${App.UI.escapeHtml(themeTitle)}</span>
+              <span class="badge">Ürün ${state.lotIndex + 1} / ${lotQueue.length}</span>
+            </div>
+
+            <div class="auction-teams-bar">
+              ${[t0, t1].map((t, i) => `
+                <div class="auction-team-card ${state.leadingTeam === i ? 'leading' : ''}" style="border-color:${state.leadingTeam === i ? t.meta.color : 'var(--border-subtle)'};">
+                  <div style="display:flex;align-items:center;gap:7px;margin-bottom:4px;">
+                    <span class="team-dot" style="background:${t.meta.color};"></span>
+                    <strong style="font-size:0.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${App.UI.escapeHtml(t.meta.name)}</strong>
+                  </div>
+                  <div style="display:flex;align-items:baseline;justify-content:space-between;">
+                    <span style="font-size:1.5rem;font-weight:950;color:#4ade80;font-variant-numeric:tabular-nums;">${t.budget}$</span>
+                    <span style="font-size:0.74rem;font-weight:700;color:var(--text-secondary);">${t.items.length} ürün</span>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+
+            <div class="auction-stage-card" style="border-color:${leaderColor || 'var(--border-strong)'};">
+              ${lot.tag ? `<span class="badge" style="margin-bottom:10px;background:rgba(255,255,255,0.1);">${App.UI.escapeHtml(lot.tag)}</span>` : ''}
+              <div class="hero-card-question" style="font-size:clamp(1.45rem,5.8vw,2.1rem);">${App.UI.escapeHtml(lot.name)}</div>
+              ${lot.desc ? `<div class="hero-card-sub">${App.UI.escapeHtml(lot.desc)}</div>` : ''}
+
+              <div class="auction-bid-box">
+                <div>
+                  <div style="font-size:0.68rem;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#fde68a;">
+                    ${leaderName ? `En Yüksek Teklif · ${App.UI.escapeHtml(leaderName)}` : 'Açılış Teklifi Bekleniyor'}
+                  </div>
+                  <div class="auction-bid-amount">${state.currentBid}$</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="auction-bid-controls">
+              ${renderTeamBox(0, t0)}
+              ${renderTeamBox(1, t1)}
+            </div>
+
+            <div style="display:flex;gap:8px;">
+              ${state.bidHistory.length ? `<button class="btn btn-secondary" id="auc-undo" style="flex:0 0 auto;">Geri Al</button>` : ''}
+              <button class="btn ${state.currentBid > 0 ? 'btn-success' : 'btn-secondary'} btn-lg" id="auc-sell" style="flex:1;">
+                ${state.currentBid > 0 ? `SATILDI! (${state.currentBid}$ · ${App.UI.escapeHtml(leaderName)})` : 'Teklif Yok · Ürünü Geç'}
+              </button>
+            </div>
+          </div>
+        `;
+
+        root.querySelectorAll('[data-bid]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            placeBid(Number(btn.dataset.bid), Number(btn.dataset.inc));
+          });
+        });
+        const undoBtn = root.querySelector('#auc-undo');
+        if (undoBtn) undoBtn.addEventListener('click', undoBid);
+        root.querySelector('#auc-sell').addEventListener('click', settleLot);
+      }
+
+      renderAuction();
+    }
+
+    function renderFinalVerdict(themeTitle, rosters) {
+      let decidedWinner = null;
+
+      function render() {
+        root.innerHTML = `
+          <div class="play-stage view-enter">
+            <div class="panel" style="margin-bottom:0;text-align:center;">
+              <span class="badge" style="margin-bottom:6px;background:rgba(251,191,36,0.18);color:#fde68a;">Açık Artırma Bitti</span>
+              <h2 style="margin:0 0 4px;font-size:1.25rem;">${App.UI.escapeHtml(themeTitle)}</h2>
+              <p style="margin:0;font-size:0.84rem;color:var(--text-secondary);">İki takımın kadrosunu karşılaştırın ve kimin daha güçlü olduğuna siz karar verin!</p>
+            </div>
+
+            <div class="auction-compare-grid">
+              ${rosters.map((r, idx) => `
+                <div class="panel" style="margin-bottom:0;border-color:${decidedWinner === idx ? r.meta.color : 'var(--border-subtle)'};">
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <span class="team-dot" style="background:${r.meta.color};width:14px;height:14px;"></span>
+                      <strong>${App.UI.escapeHtml(r.meta.name)}</strong>
+                    </div>
+                    <span class="badge">Kalan: ${r.budget}$</span>
+                  </div>
+                  ${r.items.length
+                    ? `<div class="list-stack">
+                         ${r.items.map((it) => `
+                           <div class="list-item" style="padding:9px 11px;">
+                             <div style="min-width:0;">
+                               <div style="font-weight:800;font-size:0.88rem;">${App.UI.escapeHtml(it.name)}</div>
+                               ${it.tag ? `<div style="font-size:0.72rem;color:var(--text-secondary);">${App.UI.escapeHtml(it.tag)}</div>` : ''}
+                             </div>
+                             <span class="draft-price">${it.price}$</span>
+                           </div>
+                         `).join('')}
+                       </div>`
+                    : `<div class="alert alert-warn" style="margin:0;">Bu takım hiç ürün almadı.</div>`}
+                </div>
+              `).join('')}
+            </div>
+
+            ${decidedWinner === null
+              ? `<div class="panel" style="margin-bottom:0;">
+                   <span class="section-label">Kazananı Siz Seçin (+1 Puan)</span>
+                   <div class="btn-row">
+                     <button class="btn" id="auc-win-0" style="background:${rosters[0].meta.color};color:#fff;">${App.UI.escapeHtml(rosters[0].meta.name)} Kazandı</button>
+                     <button class="btn" id="auc-win-1" style="background:${rosters[1].meta.color};color:#fff;">${App.UI.escapeHtml(rosters[1].meta.name)} Kazandı</button>
+                   </div>
+                 </div>`
+              : `<div class="alert alert-info" style="text-align:center;margin-bottom:0;">
+                   Kazanan: <strong>${App.UI.escapeHtml(rosters[decidedWinner].meta.name)}</strong> (+1 puan Skor Tablosuna işlendi!)
+                 </div>`}
+
+            <button class="btn btn-primary btn-lg btn-block" id="auc-new">Yeni Açık Artırma Başlat</button>
+          </div>
+        `;
+
+        const w0 = root.querySelector('#auc-win-0');
+        const w1 = root.querySelector('#auc-win-1');
+        if (w0) {
+          w0.addEventListener('click', () => {
+            decidedWinner = 0;
+            App.Store.addScore(rosters[0].meta.id, 1);
+            App.Audio.correct();
+            App.UI.burstFX([rosters[0].meta.color, '#fbbf24', '#22c55e']);
+            render();
+          });
+        }
+        if (w1) {
+          w1.addEventListener('click', () => {
+            decidedWinner = 1;
+            App.Store.addScore(rosters[1].meta.id, 1);
+            App.Audio.correct();
+            App.UI.burstFX([rosters[1].meta.color, '#fbbf24', '#22c55e']);
+            render();
+          });
+        }
+        root.querySelector('#auc-new').addEventListener('click', () => {
+          App.Audio.tap();
+          renderSetup();
+        });
+      }
+
+      render();
+    }
+
+    renderSetup();
+  }
+
+  // =========================================================================
+  // 11. SADECE YANLIŞ CEVAPLAR (WRONG ANSWERS — 5s RING + SWIPE DECK)
+  // =========================================================================
+  function launchWrongAnswers(root) {
+    let selectedPackId = (App.Store.getPacks('wrongAnswers')[0] || {}).id;
+    let deck = App.UI.shuffle(App.Store.getPack('wrongAnswers', selectedPackId)?.items || []);
+    let idx = 0;
+    let timerEnabled = true;
+    let timeLeft = 5;
+    let timerId = null;
+
+    function stopTimer() {
+      if (timerId) {
+        clearInterval(timerId);
+        timerId = null;
+      }
+    }
+
+    function updateRingUI() {
+      App.UI.updateTimerRing(root.querySelector('#wa-ring-slot'), timeLeft, 5);
+      const status = root.querySelector('#wa-status');
+      if (status) status.textContent = timeLeft > 0 ? 'Doğruyu söylemek yasak!' : 'SÜRE DOLDU!';
+    }
+
+    function startTimer() {
+      stopTimer();
+      if (!timerEnabled) return;
+      timeLeft = 5;
+      updateRingUI();
+      timerId = setInterval(() => {
+        timeLeft--;
+        updateRingUI();
+        if (timeLeft > 0 && timeLeft <= 3) App.Audio.beep(timeLeft === 1);
+        if (timeLeft <= 0) {
+          stopTimer();
+          App.Audio.timeUp();
+        }
+      }, 1000);
+    }
+
+    App.UI.setCleanup(stopTimer);
+
+    function render() {
+      const q = deck[idx % Math.max(1, deck.length)];
+      root.innerHTML = `
+        <div class="play-stage">
+          <div class="panel" style="margin-bottom:0;">
+            ${renderPackSelector('wrongAnswers', selectedPackId)}
+            <div class="toggle-row" style="padding-bottom:0;">
+              <div>
+                <strong>5 Saniyelik Hızlı Sayaç</strong>
+                <div style="font-size:0.78rem;color:var(--text-secondary);">Her yeni soruda 5 sn geri sayım başlar</div>
+              </div>
+              <button class="switch ${timerEnabled ? 'on' : ''}" id="wa-toggle"></button>
+            </div>
+          </div>
+
+          ${!q
+            ? `<div class="alert alert-warn">Seçili paket boş!</div>`
+            : `${timerEnabled ? `
+                <div class="timer-ring-bar">
+                  <div style="display:flex;align-items:center;gap:12px;">
+                    <div id="wa-ring-slot">${App.UI.renderTimerRing(timeLeft, 5)}</div>
+                    <div>
+                      <div class="section-label" style="margin:0;">Hızlı Cevap</div>
+                      <div id="wa-status" style="font-weight:800;font-size:0.9rem;color:var(--text-secondary);">Doğruyu söylemek yasak!</div>
+                    </div>
+                  </div>
+                </div>
+              ` : ''}
+              <div class="deck-stage">
+                <div class="deck-ghost g2"></div>
+                <div class="deck-ghost g1"></div>
+                <div class="swipe-card" id="wa-card" style="background:linear-gradient(155deg,#431407 0%,#16141f 100%);border-color:rgba(249,115,22,0.4);">
+                  <div class="swipe-stamp right">SONRAKİ</div>
+                  <div class="swipe-stamp left pass-orange">SONRAKİ</div>
+                  <div class="hero-card-question" style="margin-top:auto;">${App.UI.escapeHtml(q)}</div>
+                  <div class="swipe-hint-row">
+                    <span>← Kaydır</span>
+                    <span>Kaydır →</span>
+                  </div>
+                </div>
+              </div>
+              <button class="btn btn-warning btn-lg btn-block" id="wa-next">Sıradaki Soru</button>`}
+        </div>
+      `;
+
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+        deck = App.UI.shuffle(App.Store.getPack('wrongAnswers', selectedPackId)?.items || []);
+        idx = 0;
+        render();
+        startTimer();
+      });
+      root.querySelector('#wa-toggle').addEventListener('click', () => {
+        timerEnabled = !timerEnabled;
+        App.Audio.tap();
+        if (!timerEnabled) stopTimer();
+        render();
+        if (timerEnabled) startTimer();
+      });
+      if (q) {
+        const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#wa-card'), {
+          leftColorRgb: '249, 115, 22',
+          onSwipe() {
+            idx++;
+            App.Audio.tap();
+            timeLeft = 5;
+            render();
+            startTimer();
+          }
+        });
+        root.querySelector('#wa-next').addEventListener('click', () => swipeCtrl.trigger('right'));
+      }
+    }
+
+    render();
+    if (deck.length) startTimer();
+  }
+
+  // =========================================================================
+  // 12. BEN HİÇ YAPMADIM (NEVER HAVE I EVER — SWIPEABLE DECK)
+  // =========================================================================
+  function launchNeverHaveIEver(root) {
+    let selectedPackId = (App.Store.getPacks('neverHaveIEver')[0] || {}).id;
+    let deck = App.UI.shuffle(App.Store.getPack('neverHaveIEver', selectedPackId)?.items || []);
+    let idx = 0;
+
+    function render() {
+      const q = deck[idx % Math.max(1, deck.length)];
+      root.innerHTML = `
+        <div class="play-stage">
+          <div class="panel" style="margin-bottom:0;">
+            ${renderPackSelector('neverHaveIEver', selectedPackId)}
+          </div>
+          ${!q
+            ? `<div class="alert alert-warn">Seçili paket boş!</div>`
+            : `<div class="deck-stage">
+                 <div class="deck-ghost g2"></div>
+                 <div class="deck-ghost g1"></div>
+                 <div class="swipe-card" id="nh-card" style="background:linear-gradient(155deg,#083344 0%,#161429 100%);border-color:rgba(6,182,212,0.4);">
+                   <div class="swipe-stamp right">SONRAKİ</div>
+                   <div class="swipe-stamp left pass-orange">SONRAKİ</div>
+                   <span class="badge" style="margin-bottom:14px;">Yapanlar El Kaldırsın · ${(idx % deck.length) + 1}/${deck.length}</span>
+                   <div class="hero-card-question">${App.UI.escapeHtml(q)}</div>
+                   <div class="swipe-hint-row">
+                     <span>← Kaydır</span>
+                     <span>Kaydır →</span>
+                   </div>
+                 </div>
+               </div>
+               <div class="btn-row">
+                 <button class="btn btn-secondary btn-lg" id="nh-shuffle">Karıştır</button>
+                 <button class="btn btn-primary btn-lg" id="nh-next">Sıradaki Kart</button>
+               </div>`}
+        </div>
+      `;
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+        deck = App.UI.shuffle(App.Store.getPack('neverHaveIEver', selectedPackId)?.items || []);
+        idx = 0;
+        render();
+      });
+      if (q) {
+        const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#nh-card'), {
+          leftColorRgb: '6, 182, 212',
+          onSwipe() {
+            idx++;
+            App.Audio.tap();
+            render();
+          }
+        });
+        root.querySelector('#nh-next').addEventListener('click', () => swipeCtrl.trigger('right'));
+        root.querySelector('#nh-shuffle').addEventListener('click', () => {
+          deck = App.UI.shuffle(deck);
+          idx = 0;
+          App.Audio.reveal();
+          render();
+        });
+      }
+    }
+
+    render();
+  }
+
+  const handlers = {
+    taboo: launchTaboo,
+    headsUp: launchHeadsUp,
+    charades: launchCharades,
+    hotBomb: launchHotBomb,
+    timerImpostor: launchTimerImpostor,
+    truthOrDare: launchTruthOrDare,
+    thisOrThat: launchThisOrThat,
+    redGreenFlag: launchRedGreenFlag,
+    whoIsSpy: launchWhoIsSpy,
+    mostLikelyTo: launchMostLikelyTo,
+    draft20: launchDraft20,
+    wrongAnswers: launchWrongAnswers,
+    neverHaveIEver: launchNeverHaveIEver
+  };
+
+  App.Games = {
+    launch(gameId, root) {
+      const fn = handlers[gameId];
+      if (fn) fn(root);
+    },
+    register(gameId, fn) {
+      handlers[gameId] = fn;
+    },
+    helpers: {
+      renderPackSelector,
+      renderTeamSelector,
+      bindTeamSelector,
+      checkPackItems,
+      bindHoldToReveal
+    }
+  };
+})();
