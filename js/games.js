@@ -314,15 +314,52 @@
   // 1. BEN KİMİM? (HEADS UP)
   // =========================================================================
   function launchHeadsUp(root) {
-    let selectedPackId = (App.Store.getPacks('headsUp')[0] || {}).id;
+    let huMode = 'celebrities'; // 'celebrities' | 'general'
+    let celebScope = 'mixed';   // 'mixed' | 'tr' | 'global'
+    const allHuPacks = App.Store.getPacks('headsUp');
+    let selectedPackId = (allHuPacks.find((p) => p.id === 'hu-default') || allHuPacks[0] || {}).id;
     let duration = 60;
+
+    function getCelebrityPool() {
+      const trItems = App.Store.getPack('headsUp', 'hu-celeb-tr')?.items || (App.CELEBRITIES_DATA?.turkish || []);
+      const glItems = App.Store.getPack('headsUp', 'hu-celeb-global')?.items || (App.CELEBRITIES_DATA?.global || []);
+      if (celebScope === 'tr') return { items: trItems, label: 'Türk Ünlüleri' };
+      if (celebScope === 'global') return { items: glItems, label: 'Global Ünlüler' };
+      return { items: [...trItems, ...glItems], label: 'Ünlüler (Türk + Global)' };
+    }
 
     function renderSetup() {
       App.UI.runCleanup();
+      const trCount = (App.Store.getPack('headsUp', 'hu-celeb-tr')?.items || []).length;
+      const glCount = (App.Store.getPack('headsUp', 'hu-celeb-global')?.items || []).length;
+
       root.innerHTML = `
         <div class="panel view-enter">
-          <div class="panel-title">Oyun Ayarları</div>
-          ${renderPackSelector('headsUp', selectedPackId)}
+          <div class="panel-title">Ben Kimim? Ayarları</div>
+
+          <div style="margin-bottom:14px;">
+            <span class="section-label">Oyun İçi Mod</span>
+            <div class="btn-row">
+              <button type="button" class="chip ${huMode === 'celebrities' ? 'active' : ''}" id="hu-mode-celeb" style="padding:11px 12px;text-align:center;">
+                Sadece Ünlüler (${trCount + glCount})
+              </button>
+              <button type="button" class="chip ${huMode === 'general' ? 'active' : ''}" id="hu-mode-gen" style="padding:11px 12px;text-align:center;">
+                Genel / Özel Paketler
+              </button>
+            </div>
+          </div>
+
+          ${huMode === 'celebrities' ? `
+            <div style="margin-bottom:14px;">
+              <span class="section-label">Ünlü Havuzu</span>
+              <div class="chip-group">
+                <button type="button" class="chip ${celebScope === 'mixed' ? 'active' : ''}" data-cscope="mixed">Karışık (${trCount + glCount})</button>
+                <button type="button" class="chip ${celebScope === 'tr' ? 'active' : ''}" data-cscope="tr">Türk Ünlüleri (${trCount})</button>
+                <button type="button" class="chip ${celebScope === 'global' ? 'active' : ''}" data-cscope="global">Global (${glCount})</button>
+              </div>
+            </div>
+          ` : renderPackSelector('headsUp', selectedPackId)}
+
           <div style="margin-bottom:14px;">
             <span class="section-label">Tur Süresi</span>
             <div class="chip-group">
@@ -337,9 +374,30 @@
         </div>
       `;
 
-      root.querySelector('#pack-select').addEventListener('change', (e) => {
-        selectedPackId = e.target.value;
+      root.querySelector('#hu-mode-celeb').addEventListener('click', () => {
+        huMode = 'celebrities';
+        App.Audio.tap();
+        renderSetup();
       });
+      root.querySelector('#hu-mode-gen').addEventListener('click', () => {
+        huMode = 'general';
+        App.Audio.tap();
+        renderSetup();
+      });
+      root.querySelectorAll('[data-cscope]').forEach((b) => {
+        b.addEventListener('click', () => {
+          celebScope = b.dataset.cscope;
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+
+      const packSel = root.querySelector('#pack-select');
+      if (packSel) {
+        packSel.addEventListener('change', (e) => {
+          selectedPackId = e.target.value;
+        });
+      }
       root.querySelectorAll('[data-dur]').forEach((b) => {
         b.addEventListener('click', () => {
           duration = Number(b.dataset.dur);
@@ -350,8 +408,19 @@
       bindTeamSelector(root, renderSetup);
 
       root.querySelector('#hu-start').addEventListener('click', async () => {
-        const items = checkPackItems('headsUp', selectedPackId);
-        if (!items) return;
+        let items = null;
+        if (huMode === 'celebrities') {
+          const pool = getCelebrityPool();
+          if (!pool.items || pool.items.length === 0) {
+            App.Audio.error();
+            App.UI.toast('Ünlü havuzu boş! Paketlerim sekmesinden varsayılana dön.', 'warn');
+            return;
+          }
+          items = pool.items;
+        } else {
+          items = checkPackItems('headsUp', selectedPackId);
+          if (!items) return;
+        }
         App.Audio.tap();
 
         let sensorAllowed = false;

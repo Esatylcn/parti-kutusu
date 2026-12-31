@@ -14,7 +14,7 @@ Tüm oyuncular, takımlar, skorlar, ayarlar ve kendi oluşturduğun özel soru p
 
 ### ⚡ Hızlı & Aksiyon Oyunları
 1. **Tabu (90+ Kart):** Üstteki ana kelimeyi alttaki **5 yasaklı kelimeyi** kullanmadan takımına anlat! Sağa kaydır = **Doğru (+1)**, sola kaydır = **Pas** (ayarlanabilir pas hakkı), yasaklı kelime söylenirse **Tabu (-1)** buzzer sesi çalar.
-2. **Ben Kimim? — Heads Up (125+ Kelime):** Telefonu yatay tutup alnına daya; arkadaşların tarif etsin. Telefonu aşağı eğ = **Doğru**, yukarı eğ = **Pas** (çift yönlü sensör kalibrasyonlu). Sensör izni verilmezse ekranın sağına/soluna dokunarak sorunsuz oynanır.
+2. **Ben Kimim? — Heads Up (295+ Ünlü & 125+ Genel):** İki ayrı oyun içi mod içerir: **Sadece Ünlüler Modu** (*Karışık*, *Sadece Türk Ünlüleri* veya *Sadece Global Ünlüler* filtreleriyle 295+ ünlü) ve **Genel Karışık / Özel Paketler**. Telefonu yatay tutup alnına daya; aşağı eğ = **Doğru**, yukarı eğ = **Pas** (çift yönlü sensör kalibrasyonu + dokunmatik yedek).
 3. **Sessiz Sinema (125+ Film & Eylem):** Konuşmadan sadece mimik ve hareketlerle anlat! Fizikli kaydırma destesiyle sağa kaydır = **Doğru**, sola kaydır = **Pas**, dairesel SVG geri sayım sayacı ve tur sonu özeti.
 4. **Saatli Bomba — Hot Bomb (90+ Kategori):** Ekranda bir kategori çıkar; örneği söyleyip telefonu hemen sıradakine ver! Arka planda 15–45 saniye arasında gizli ve rastgele bir anda patlayacak sayaç, hızlanan Web Audio tik-tak sesi ve kırmızı şok dalgaları eşliğinde gerilimi artırır.
 5. **5 Saniye Kuralı (100+ Görev):** *"3 farklı pizza malzemesi say!"*, *"K ile başlayan 3 şehir say!"* gibi görevleri 5 saniyelik geri sayım bitmeden tamamlamaya çalış.
@@ -81,6 +81,7 @@ Kurulumdan sonra tam ekran, kendi ikonuyla ve **internet bağlantısı olmadan**
 | `js/tabooData.js` | 90+ kartlık Türkçe Tabu destesi |
 | `js/draftData.js` | 20$ Açık Artırma için 30 temalık / 360+ ürünlük veritabanı |
 | `js/extraGamesData.js` | Dalga Boyu, Vampir Köylü, Kör Sıralama, 5 Saniye Kuralı ve Sahte Ressam desteleri |
+| `js/celebritiesData.js` | Ben Kimim? Sadece Ünlüler modu için 295+ Türk & Global ünlü veritabanı |
 | `js/editor.js` | Paketlerim & Soru Editörü + JSON Dışa/İçe Aktar |
 | `js/storage.js` | `localStorage` kalıcılığı ve sürüm geçiş yöneticisi |
 | `js/audio.js` | Web Audio API ses sentezleyici ve titreşim modülü |

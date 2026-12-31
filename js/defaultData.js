@@ -356,8 +356,20 @@ window.PartiApp.DEFAULT_PACKS = {
 
   headsUp: [
     {
+      id: 'hu-celeb-tr',
+      name: 'Türk Ünlüleri (170+)',
+      isDefault: true,
+      items: (window.PartiApp.CELEBRITIES_DATA && window.PartiApp.CELEBRITIES_DATA.turkish) || []
+    },
+    {
+      id: 'hu-celeb-global',
+      name: 'Global Ünlüler (125+)',
+      isDefault: true,
+      items: (window.PartiApp.CELEBRITIES_DATA && window.PartiApp.CELEBRITIES_DATA.global) || []
+    },
+    {
       id: 'hu-default',
-      name: 'Dev Karışık Deste (120+)',
+      name: 'Genel Karışık Deste (125+)',
       isDefault: true,
       items: [
         'Tarkan', 'Harry Potter', 'Örümcek Adam', 'Atatürk', 'Barış Manço',

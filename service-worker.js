@@ -1,4 +1,4 @@
-const CACHE_NAME = 'parti-kutusu-v4.1.0';
+const CACHE_NAME = 'parti-kutusu-v4.2.0';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const CORE_ASSETS = [
   './js/tabooData.js',
   './js/draftData.js',
   './js/extraGamesData.js',
+  './js/celebritiesData.js',
   './js/defaultData.js',
   './js/storage.js',
   './js/audio.js',

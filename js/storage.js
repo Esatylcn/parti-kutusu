@@ -1,6 +1,6 @@
 (function () {
   const STORAGE_KEY = 'parti_kutusu_state_v1';
-  const CURRENT_DATA_VERSION = 3;
+  const CURRENT_DATA_VERSION = 4;
 
   function deepClone(obj) {
     return JSON.parse(JSON.stringify(obj));
