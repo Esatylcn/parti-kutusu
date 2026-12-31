@@ -193,11 +193,11 @@ window.PartiApp.GAMES = [
     itemKind: 'text',
     rules: 'Ekrandaki kategoriye uygun bir örnek söyle ve telefonu hemen sıradaki arkadaşına ver! Bomba 15–45 saniye arasında gizli ve rastgele bir anda patlar. Tik-taklar hızlandıkça dikkatli ol; bomba elinde patlayan turu kaybeder.',
     howToSteps: [
-      'Bombayı ateşle! Ekranda bir kategori çıkar (ör. "Mutfakta bulunan şeyler").',
-      'Telefonu tutan kişi o kategoriye uygun (daha önce söylenmemiş) bir örnek söyler, "Sıradakine Ver" basar ve telefonu hızla yanındakine uzatır.',
-      '15–45 saniye arasında rastgele bir anda bomba patlar — patladığında telefon kimin elindeyse o turu kaybeder!'
+      'Eleme Modu (son kalan kazanır) veya Klasik Serbest Mod seçip bombayı ateşle!',
+      'Ekranda çıkan kategoriye uygun bir örnek söyle, "Sıradakine Ver" butonuna basıp telefonu hemen yanındakine uzat.',
+      'Bomba 15–45 saniye arasında rastgele patlar. Eleme Modunda bomba elinde patlayan elenir; kalan oyuncular yeni kategoriyle devam eder ve son kişi şampiyon olur!'
     ],
-    tip: 'Tik-tak sesleri hızlanıyorsa bomba her an patlamak üzere demektir, telefonu sakın fırlatma!'
+    tip: 'Eleme Modunda istersen "1 Patlama = Elendi" ya da daha uzun maç için "2 Can Hakkı" seçebilirsin!'
   },
   {
     id: 'timerImpostor',

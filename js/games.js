@@ -800,48 +800,316 @@
   }
 
   // =========================================================================
-  // 3. SAATLİ BOMBA (HOT BOMB)
+  // 3. SAATLİ BOMBA (HOT BOMB — ELEME MODU & KLASİK MOD)
   // =========================================================================
   function launchHotBomb(root) {
     let selectedPackId = (App.Store.getPacks('hotBomb')[0] || {}).id;
-    let usePlayers = App.Store.getPlayers().length >= 2;
+    let hbMode = 'elimination'; // 'elimination' | 'classic'
+    let usePlayersClassic = App.Store.getPlayers().length >= 2;
+    let livesPerPlayer = 1; // 1 = tek patlamada elenir, 2 = 2 can
 
     function renderSetup() {
       App.UI.runCleanup();
       const players = App.Store.getPlayers();
       root.innerHTML = `
         <div class="panel view-enter">
-          <div class="panel-title">Saatli Bomba</div>
-          ${renderPackSelector('hotBomb', selectedPackId)}
-          <div class="toggle-row">
-            <div>
-              <strong>Oyuncu Sırasını Göster</strong>
-              <div style="font-size:0.78rem;color:var(--text-secondary);">Ortak listedeki ${players.length} oyuncuyu sırayla döndür</div>
+          <div class="panel-title">Saatli Bomba Ayarları</div>
+
+          <div style="margin-bottom:14px;">
+            <span class="section-label">Oyun İçi Mod</span>
+            <div class="btn-row">
+              <button type="button" class="chip ${hbMode === 'elimination' ? 'active' : ''}" id="hb-mode-elim" style="padding:11px 12px;text-align:center;">
+                Eleme Modu
+              </button>
+              <button type="button" class="chip ${hbMode === 'classic' ? 'active' : ''}" id="hb-mode-classic" style="padding:11px 12px;text-align:center;">
+                Klasik Serbest
+              </button>
             </div>
-            <button class="switch ${usePlayers ? 'on' : ''}" id="hb-use-p"></button>
           </div>
-          <div class="alert alert-warn" style="margin-top:12px;">
-            Bomba 15 ile 45 saniye arasında gizli ve rastgele bir anda patlar. Ses açıksa hızlanan tik-tak sesi duyulur.
-          </div>
-          <button class="btn btn-danger btn-lg btn-block" id="hb-start">Bombayı Ateşle</button>
+
+          ${renderPackSelector('hotBomb', selectedPackId)}
+
+          ${hbMode === 'elimination' ? `
+            ${players.length < 2
+              ? `<div class="alert alert-warn">Eleme Modu için ortak listede en az <strong>2 oyuncu</strong> olmalı (şu an ${players.length} oyuncu var).</div>
+                 <button class="btn btn-secondary btn-block" id="hb-go-players" style="margin-bottom:12px;">Oyuncu Ekle</button>`
+              : `<div style="margin-bottom:12px;">
+                   <span class="section-label">Yarışacak Oyuncular (${players.length} Kişi)</span>
+                   <div class="chip-group">
+                     ${players.map((p) => `<span class="badge" style="padding:5px 10px;">${App.UI.renderAvatar(p.name)} ${App.UI.escapeHtml(p.name)}</span>`).join('')}
+                   </div>
+                 </div>
+                 <div style="margin-bottom:14px;">
+                   <span class="section-label">Eleme Kuralı</span>
+                   <div class="chip-group">
+                     <button type="button" class="chip ${livesPerPlayer === 1 ? 'active' : ''}" data-lives="1">1 Patlama = Elendi</button>
+                     <button type="button" class="chip ${livesPerPlayer === 2 ? 'active' : ''}" data-lives="2">2 Can Hakkı</button>
+                   </div>
+                 </div>`}
+            <div class="alert alert-info">
+              Bomba kimin elinde patlarsa elenir; kalan oyuncular yeni kategori ve yeni gizli süreyle devam eder. <strong>Son ayakta kalan kazanır!</strong>
+            </div>
+          ` : `
+            <div class="toggle-row">
+              <div>
+                <strong>Oyuncu Sırasını Göster</strong>
+                <div style="font-size:0.78rem;color:var(--text-secondary);">Ortak listedeki ${players.length} oyuncuyu sırayla döndür</div>
+              </div>
+              <button class="switch ${usePlayersClassic ? 'on' : ''}" id="hb-use-p"></button>
+            </div>
+            <div class="alert alert-warn" style="margin-top:12px;">
+              Bomba 15 ile 45 saniye arasında gizli ve rastgele bir anda patlar. Ses açıksa hızlanan tik-tak sesi duyulur.
+            </div>
+          `}
+
+          <button class="btn btn-danger btn-lg btn-block" id="hb-start" ${hbMode === 'elimination' && players.length < 2 ? 'disabled' : ''}>
+            ${hbMode === 'elimination' ? 'Eleme Turunu Başlat' : 'Bombayı Ateşle'}
+          </button>
         </div>
       `;
-      root.querySelector('#pack-select').addEventListener('change', (e) => {
-        selectedPackId = e.target.value;
-      });
-      root.querySelector('#hb-use-p').addEventListener('click', () => {
-        usePlayers = !usePlayers;
+
+      root.querySelector('#hb-mode-elim').addEventListener('click', () => {
+        hbMode = 'elimination';
         App.Audio.tap();
         renderSetup();
       });
+      root.querySelector('#hb-mode-classic').addEventListener('click', () => {
+        hbMode = 'classic';
+        App.Audio.tap();
+        renderSetup();
+      });
+      root.querySelector('#pack-select').addEventListener('change', (e) => {
+        selectedPackId = e.target.value;
+      });
+      const goPlayers = root.querySelector('#hb-go-players');
+      if (goPlayers) goPlayers.addEventListener('click', App.UI.renderPlayersView);
+      root.querySelectorAll('[data-lives]').forEach((b) => {
+        b.addEventListener('click', () => {
+          livesPerPlayer = Number(b.dataset.lives);
+          App.Audio.tap();
+          renderSetup();
+        });
+      });
+      const useP = root.querySelector('#hb-use-p');
+      if (useP) {
+        useP.addEventListener('click', () => {
+          usePlayersClassic = !usePlayersClassic;
+          App.Audio.tap();
+          renderSetup();
+        });
+      }
+
       root.querySelector('#hb-start').addEventListener('click', () => {
         const items = checkPackItems('hotBomb', selectedPackId);
         if (!items) return;
-        startBomb(App.UI.shuffle(items));
+        const deck = App.UI.shuffle(items);
+        if (hbMode === 'elimination') {
+          const roster = players.map((p) => ({ id: p.id, name: p.name, lives: livesPerPlayer }));
+          runEliminationRound(deck, 0, roster, [], 1);
+        } else {
+          startClassicBomb(deck);
+        }
       });
     }
 
-    function startBomb(deck) {
+    function runEliminationRound(deck, catStartIdx, roster, eliminatedOrder, roundNum) {
+      const alive = roster.filter((p) => p.lives > 0);
+      let aliveIdx = Math.floor(Math.random() * alive.length);
+      let catIdx = catStartIdx;
+      let passCount = 0;
+      const fuseMs = 15000 + Math.floor(Math.random() * 30000);
+      const startTime = Date.now();
+      let tickTimeout = null;
+      let exploded = false;
+
+      function scheduleTick() {
+        if (exploded) return;
+        const elapsed = Date.now() - startTime;
+        if (elapsed >= fuseMs) {
+          explode();
+          return;
+        }
+        const progress = elapsed / fuseMs;
+        App.Audio.tick(progress);
+        const orb = root.querySelector('.bomb-orb');
+        const ripple = root.querySelector('.bomb-ring-ripple');
+        if (orb) orb.style.animationDuration = Math.max(0.16, 0.78 - progress * 0.6) + 's';
+        if (ripple) ripple.style.animationDuration = Math.max(0.32, 1.15 - progress * 0.8) + 's';
+        const nextDelay = Math.max(120, Math.round(720 - progress * 580));
+        tickTimeout = setTimeout(scheduleTick, nextDelay);
+      }
+
+      function renderActive() {
+        const holder = alive[aliveIdx % alive.length];
+        root.innerHTML = `
+          <div class="play-stage">
+            <div class="panel" style="margin-bottom:0;padding:11px 13px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                <span class="badge" style="background:rgba(255,59,92,0.2);color:#fecdd3;">Eleme · Tur ${roundNum}</span>
+                <span class="badge">Kalan: ${alive.length}/${roster.length}</span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${roster.map((p) => {
+                  const isOut = p.lives <= 0;
+                  const isCurrent = !isOut && p.id === holder.id;
+                  return `
+                    <span class="badge" style="${isCurrent ? 'background:#ff3b5c;color:#fff;' : isOut ? 'opacity:0.35;text-decoration:line-through;' : ''}">
+                      ${App.UI.escapeHtml(p.name)}${livesPerPlayer > 1 && !isOut ? ` (${p.lives})` : ''}
+                    </span>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <div class="hero-card" style="min-height:285px;">
+              <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+                ${App.UI.renderAvatar(holder.name, true)}
+                <span class="badge" style="font-size:0.86rem;background:rgba(255,59,92,0.26);color:#fecdd3;">Bomba Sende: ${App.UI.escapeHtml(holder.name)}</span>
+              </div>
+              <div class="bomb-visual">
+                <div class="bomb-ring-ripple"></div>
+                <div class="bomb-orb" aria-hidden="true">${App.Icons.game.hotBomb}</div>
+              </div>
+              <div class="section-label" style="margin-top:4px;">Kategori</div>
+              <div class="hero-card-question">${App.UI.escapeHtml(deck[catIdx % deck.length])}</div>
+            </div>
+
+            <button class="btn btn-primary btn-lg btn-block" id="hb-pass">Söyledim, Sıradakine Ver</button>
+            <div class="btn-row">
+              <button class="btn btn-secondary" id="hb-new-cat">Kategori Değiştir</button>
+              <button class="btn btn-ghost" id="hb-stop">Oyunu Bitir</button>
+            </div>
+          </div>
+        `;
+        root.querySelector('#hb-pass').addEventListener('click', () => {
+          passCount++;
+          aliveIdx++;
+          App.Audio.tap();
+          renderActive();
+        });
+        root.querySelector('#hb-new-cat').addEventListener('click', () => {
+          catIdx++;
+          App.Audio.tap();
+          renderActive();
+        });
+        root.querySelector('#hb-stop').addEventListener('click', () => {
+          exploded = true;
+          if (tickTimeout) clearTimeout(tickTimeout);
+          renderSetup();
+        });
+      }
+
+      function explode() {
+        exploded = true;
+        if (tickTimeout) clearTimeout(tickTimeout);
+        App.UI.setCleanup(null);
+        App.Audio.explosion();
+        App.UI.burstFX(['#ff3b5c', '#ff7a1a', '#fbbf24', '#ffffff']);
+
+        const victim = alive[aliveIdx % alive.length];
+        victim.lives = Math.max(0, victim.lives - 1);
+        const wasEliminated = victim.lives === 0;
+        if (wasEliminated) {
+          eliminatedOrder.push({ name: victim.name, round: roundNum });
+        }
+
+        const remaining = roster.filter((p) => p.lives > 0);
+
+        if (remaining.length === 1) {
+          const champ = remaining[0];
+          setTimeout(() => {
+            App.Audio.correct();
+            App.UI.burstFX(['#fbbf24', '#22c55e', '#7c5cff', '#ffffff']);
+          }, 420);
+
+          const rankings = [
+            { place: 1, name: champ.name, status: 'ŞAMPİYON' },
+            ...eliminatedOrder.slice().reverse().map((e, i) => ({
+              place: i + 2,
+              name: e.name,
+              status: `${e.round}. turda elendi`
+            }))
+          ];
+
+          root.innerHTML = `
+            <div class="play-stage view-enter">
+              <div class="hero-card" style="min-height:240px;border-color:#fbbf24;background:linear-gradient(155deg,#3b1d06 0%,#141522 100%);">
+                <span class="badge" style="margin-bottom:12px;background:rgba(251,191,36,0.24);color:#fde68a;">Son Hayatta Kalan · Şampiyon!</span>
+                <div style="margin-bottom:10px;transform:scale(1.4);">${App.UI.renderAvatar(champ.name, true)}</div>
+                <div class="hero-card-word" style="color:#fde047;">${App.UI.escapeHtml(champ.name)}</div>
+                <div class="hero-card-sub">Son patlamada <strong>${App.UI.escapeHtml(victim.name)}</strong> elendi!</div>
+              </div>
+
+              <div class="panel" style="margin-bottom:0;">
+                <div class="panel-title">Eleme Sıralaması</div>
+                <div class="list-stack">
+                  ${rankings.map((r) => `
+                    <div class="list-item">
+                      <div style="display:flex;align-items:center;gap:10px;">
+                        <span class="badge" style="${r.place === 1 ? 'background:#fbbf24;color:#1c1917;' : ''}">#${r.place}</span>
+                        ${App.UI.renderAvatar(r.name)}
+                        <strong>${App.UI.escapeHtml(r.name)}</strong>
+                      </div>
+                      <span class="badge">${App.UI.escapeHtml(r.status)}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+
+              <button class="btn btn-primary btn-lg btn-block" id="hb-champ-again">Yeni Eleme Oyunu Başlat</button>
+            </div>
+          `;
+          root.querySelector('#hb-champ-again').addEventListener('click', () => {
+            App.Audio.tap();
+            renderSetup();
+          });
+          return;
+        }
+
+        root.innerHTML = `
+          <div class="play-stage view-enter">
+            <div class="hero-card bomb-exploded" style="min-height:270px;">
+              <div style="width:68px;height:68px;color:#fff;margin-bottom:8px;">${App.Icons.game.hotBomb}</div>
+              <div class="hero-card-word" style="color:#fff;">BOMBA PATLADI!</div>
+              <div style="display:flex;align-items:center;gap:8px;margin-top:12px;">
+                ${App.UI.renderAvatar(victim.name, true)}
+                <div style="font-size:1.1rem;font-weight:900;color:#fecdd3;">
+                  ${wasEliminated
+                    ? `${App.UI.escapeHtml(victim.name)} ELENDİ!`
+                    : `${App.UI.escapeHtml(victim.name)} 1 can kaybetti (${victim.lives} canı kaldı)`}
+                </div>
+              </div>
+              <div class="hero-card-sub" style="color:#ffe4e6;">
+                Kalan ${remaining.length} oyuncu: <strong>${remaining.map((p) => App.UI.escapeHtml(p.name)).join(', ')}</strong>
+              </div>
+            </div>
+
+            <button class="btn btn-danger btn-lg btn-block" id="hb-next-elim">
+              Kalan ${remaining.length} Kişiyle ${roundNum + 1}. Tura Başla
+            </button>
+            <button class="btn btn-secondary btn-block" id="hb-quit-elim">Ayarlara Dön</button>
+          </div>
+        `;
+        root.querySelector('#hb-next-elim').addEventListener('click', () => {
+          App.Audio.beep(true);
+          runEliminationRound(deck, catIdx + 1, roster, eliminatedOrder, roundNum + 1);
+        });
+        root.querySelector('#hb-quit-elim').addEventListener('click', () => {
+          App.Audio.tap();
+          renderSetup();
+        });
+      }
+
+      App.UI.setCleanup(() => {
+        exploded = true;
+        if (tickTimeout) clearTimeout(tickTimeout);
+      });
+
+      renderActive();
+      scheduleTick();
+    }
+
+    function startClassicBomb(deck) {
       const players = App.Store.getPlayers();
       let pIdx = Math.floor(Math.random() * Math.max(1, players.length));
       let catIdx = 0;
@@ -869,7 +1137,7 @@
       }
 
       function renderActive() {
-        const holder = usePlayers && players.length ? players[pIdx % players.length].name : null;
+        const holder = usePlayersClassic && players.length ? players[pIdx % players.length].name : null;
         root.innerHTML = `
           <div class="play-stage">
             <div class="hero-card" style="min-height:300px;">
@@ -917,7 +1185,7 @@
         App.UI.setCleanup(null);
         App.Audio.explosion();
         App.UI.burstFX(['#ff3b5c', '#ff7a1a', '#fbbf24', '#ffffff']);
-        const holder = usePlayers && players.length ? players[pIdx % players.length].name : null;
+        const holder = usePlayersClassic && players.length ? players[pIdx % players.length].name : null;
         root.innerHTML = `
           <div class="play-stage">
             <div class="hero-card bomb-exploded" style="min-height:300px;">
