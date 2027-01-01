@@ -1316,6 +1316,13 @@
   };
 
   function init() {
+    // Tablet & mobilde basılı tutunca çıkan tarayıcı menüsünü (İncele/Kopyala) engelle
+    document.addEventListener('contextmenu', (e) => {
+      if (!e.target || !e.target.closest('input, textarea, select')) {
+        e.preventDefault();
+      }
+    });
+
     $('btn-back').addEventListener('click', () => {
       App.Audio.tap();
       renderLobby();
