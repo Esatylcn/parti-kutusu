@@ -82,8 +82,37 @@
     return `<span class="avatar-chip ${large ? 'lg' : ''}" style="background:${bg};">${escapeHtml(getInitials(name))}</span>`;
   }
 
+  function itemSignature(item) {
+    if (typeof item === 'string') return item;
+    if (item && typeof item === 'object') {
+      return String(item.word || item.text || item.theme || item.a || item.left || JSON.stringify(item));
+    }
+    return String(item);
+  }
+
+  function smartShuffle(deckKey, items) {
+    if (!Array.isArray(items) || items.length === 0) return [];
+    const seenSet = new Set(App.Store.getSeenKeys(deckKey));
+    const unseen = [];
+    const seen = [];
+    items.forEach((it) => {
+      if (seenSet.has(itemSignature(it))) seen.push(it);
+      else unseen.push(it);
+    });
+    if (unseen.length === 0) {
+      return shuffle(items);
+    }
+    return [...shuffle(unseen), ...shuffle(seen)];
+  }
+
+  function markSeen(deckKey, item, totalCount) {
+    if (!deckKey || item == null) return;
+    App.Store.markSeenKey(deckKey, itemSignature(item), totalCount);
+  }
+
   // ---- MICRO-CELEBRATION PARTICLE BURST ----
   function burstFX(colors, originX, originY) {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const layer = $('fx-layer');
     if (!layer) return;
     const palette = Array.isArray(colors) && colors.length ? colors : ['#22c55e', '#fbbf24', '#7c5cff', '#38bdf8'];
@@ -389,9 +418,7 @@
     if (!game) return;
     openModal(`${game.title} — Nasıl Oynanır?`, `
       <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
-        <div style="width:48px;height:48px;border-radius:15px;background:${game.gradient};display:grid;place-items:center;color:#fff;flex-shrink:0;">
-          <div style="width:28px;height:28px;">${App.Icons.game[game.id] || ''}</div>
-        </div>
+        <img src="./images/covers/${game.id}.webp" alt="${escapeHtml(game.title)}" width="54" height="54" decoding="async" style="width:54px;height:54px;border-radius:14px;object-fit:cover;border:1px solid rgba(255,255,255,0.2);flex-shrink:0;">
         <div>
           <div style="font-weight:900;font-size:1.05rem;">${escapeHtml(game.title)}</div>
           <div style="font-size:0.78rem;color:var(--text-secondary);">${escapeHtml(game.playersLabel)} · ${escapeHtml(game.subtitle)}</div>
@@ -417,6 +444,7 @@
   function renderLobby() {
     runCleanup();
     releaseWakeLock();
+    document.body.classList.remove('theme-taboo');
     activeGameId = null;
     currentTab = 'lobby';
     setHeader('Parti Kutusu', '18 Oyun · Çevrimdışı Hazır', false);
@@ -443,7 +471,7 @@
             if (!g) return '';
             return `
               <button class="recent-pill" data-game="${g.id}">
-                <span class="recent-dot" style="background:${g.gradient};">${App.Icons.game[g.id] || ''}</span>
+                <img class="recent-cover-thumb" src="./images/covers/${g.id}.webp" alt="" width="24" height="24" loading="lazy" decoding="async">
                 <span>${escapeHtml(g.title)}</span>
               </button>
             `;
@@ -462,20 +490,17 @@
       </div>
     `;
 
-    const cardsHtml = visibleGames.map((g, idx) => `
-      <div class="game-card" role="button" tabindex="0" data-game="${g.id}" style="background:${g.gradient};animation-delay:${idx * 24}ms;">
-        ${g.isNew ? '<span class="game-card-badge-new">YENİ</span>' : ''}
-        <div class="game-card-watermark" aria-hidden="true">${App.Icons.game[g.id] || ''}</div>
+    const cardsHtml = visibleGames.map((g) => `
+      <div class="game-card" role="button" tabindex="0" data-game="${g.id}" style="--card-border:${g.accent}88;--card-badge:${g.accent};">
+        <img class="game-card-cover" src="./images/covers/${g.id}.webp" alt="${escapeHtml(g.title)}" width="400" height="400" loading="lazy" decoding="async">
+        <div class="game-card-scrim" aria-hidden="true"></div>
         <div class="game-card-top">
-          <div class="game-card-icon" aria-hidden="true">${App.Icons.game[g.id] || ''}</div>
+          ${g.isNew ? '<span class="game-card-badge-new">YENİ</span>' : '<span></span>'}
           <button class="game-card-help" data-help="${g.id}" aria-label="${escapeHtml(g.title)} nasıl oynanır?" title="Nasıl Oynanır?">?</button>
         </div>
         <div class="game-card-body">
           <h2 class="game-card-title">${escapeHtml(g.title)}</h2>
-          <div class="game-card-meta">
-            <span class="game-pill-tag">${escapeHtml(g.playersLabel)}</span>
-            <span class="game-pill-tag">${escapeHtml(g.subtitle)}</span>
-          </div>
+          <div class="game-card-subline">${escapeHtml(g.playersLabel)} · ${escapeHtml(g.subtitle)}</div>
         </div>
       </div>
     `).join('');
@@ -483,32 +508,37 @@
     main.innerHTML = `
       <div class="view-enter">
         <div class="lobby-banner">
-          <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+          <div style="display:flex;align-items:center;gap:11px;min-width:0;">
             <div class="avatar-stack">${avatarHtml || '<span class="avatar-chip" style="background:#272936;">0</span>'}</div>
             <div style="min-width:0;">
-              <div style="font-size:0.88rem;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              <div style="font-size:0.86rem;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                 ${players.length} Oyuncu Hazır
               </div>
-              <div style="font-size:0.75rem;color:var(--text-secondary);display:flex;align-items:center;gap:5px;">
-                <span class="team-dot" style="background:${activeTeam.color};width:8px;height:8px;"></span>
+              <div style="font-size:0.72rem;color:var(--text-secondary);display:flex;align-items:center;gap:5px;">
+                <span class="team-dot" style="background:${activeTeam.color};width:7px;height:7px;"></span>
                 Sıra: <strong style="color:var(--text-primary);">${escapeHtml(activeTeam.name)}</strong>
               </div>
             </div>
           </div>
-          <button class="btn btn-sm btn-secondary" id="lobby-manage-players">Düzenle</button>
+          <button class="btn-capsule-edit" id="lobby-manage-players">
+            ${App.Icons.edit}
+            <span>Düzenle</span>
+          </button>
         </div>
 
         <div class="tools-grid">
           <button class="tool-banner marathon" id="btn-marathon">
-            <span class="badge" style="align-self:flex-start;background:rgba(0,0,0,0.28);">Turnuva</span>
-            <div>
+            <div class="tool-banner-art">${App.Icons.marathonArt}</div>
+            <span class="tool-banner-pill">Turnuva</span>
+            <div class="tool-banner-content">
               <div class="tool-banner-title">Parti Maratonu</div>
               <div class="tool-banner-sub">Karışık oyun zinciri</div>
             </div>
           </button>
           <button class="tool-banner wheel" id="btn-wheel">
-            <span class="badge" style="align-self:flex-start;background:rgba(0,0,0,0.28);">Kura</span>
-            <div>
+            <div class="tool-banner-art">${App.Icons.wheelArt}</div>
+            <span class="tool-banner-pill">Kura</span>
+            <div class="tool-banner-content">
               <div class="tool-banner-title">Kim Başlasın?</div>
               <div class="tool-banner-sub">Şans çarkını çevir</div>
             </div>
@@ -787,6 +817,100 @@
     openModal('Skor Tablosu', '', mount);
   }
 
+  // ---- SETTINGS TAB VIEW ----
+  function renderSettingsView() {
+    runCleanup();
+    releaseWakeLock();
+    activeGameId = null;
+    currentTab = 'settings';
+    setHeader('Ayarlar', 'Ses, titreşim ve çevrimdışı tercihler', false);
+    updateNavHighlight();
+
+    const main = $('main-content');
+    const mount = () => {
+      const s = App.Store.getSettings();
+      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
+      main.innerHTML = `
+        <div class="view-enter">
+          <section class="panel">
+            <div class="panel-title">Oyun Deneyimi</div>
+            <div class="toggle-row">
+              <div>
+                <strong>Ses Efektleri</strong>
+                <div style="font-size:0.78rem;color:var(--text-secondary);">Web Audio API geri sayım, ding ve bomba sesi</div>
+              </div>
+              <button class="switch ${s.sound ? 'on' : ''}" id="tab-set-sound" aria-label="Ses efektleri"></button>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>Titreşim (Haptics)</strong>
+                <div style="font-size:0.78rem;color:var(--text-secondary);">Destekleyen cihazlarda dokunsal geri bildirim</div>
+              </div>
+              <button class="switch ${s.vibration ? 'on' : ''}" id="tab-set-vib" aria-label="Titreşim"></button>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>Ekranı Açık Tut (Wake Lock)</strong>
+                <div style="font-size:0.78rem;color:var(--text-secondary);">Oyun ortasında telefon ekranının kapanmasını engeller</div>
+              </div>
+              <button class="switch ${s.wakeLock !== false ? 'on' : ''}" id="tab-set-wake" aria-label="Ekranı açık tut"></button>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-title">Uygulama & Veri</div>
+            <div class="alert alert-info">
+              ${isStandalone
+                ? 'Uygulama tam ekran PWA modunda ve çevrimdışı kullanıma hazır.'
+                : 'İpucu: Tarayıcı menüsünden "Ana Ekrana Ekle" diyerek tam ekran ve internetsiz uygulama gibi kullanabilirsin.'}
+            </div>
+            <div class="list-stack">
+              <button class="btn btn-secondary btn-block" id="tab-set-test">Ses & Titreşimi Test Et</button>
+              <button class="btn btn-secondary btn-block" id="tab-set-seen">Görülen Kart Hafızasını Sıfırla</button>
+              <button class="btn btn-danger btn-block" id="tab-set-reset">Tüm Verileri Sıfırla</button>
+            </div>
+          </section>
+        </div>
+      `;
+
+      main.querySelector('#tab-set-sound').addEventListener('click', () => {
+        App.Store.updateSettings({ sound: !s.sound });
+        mount();
+        if (!s.sound) App.Audio.correct();
+      });
+      main.querySelector('#tab-set-vib').addEventListener('click', () => {
+        App.Store.updateSettings({ vibration: !s.vibration });
+        mount();
+        if (!s.vibration) App.Audio.vibrate(40);
+      });
+      main.querySelector('#tab-set-wake').addEventListener('click', () => {
+        const nextVal = s.wakeLock === false;
+        App.Store.updateSettings({ wakeLock: nextVal });
+        if (!nextVal) releaseWakeLock();
+        mount();
+      });
+      main.querySelector('#tab-set-test').addEventListener('click', () => {
+        App.Audio.correct();
+        burstFX(['#22c55e', '#7c5cff', '#fbbf24']);
+        toast('Ses ve titreşim test edildi!', 'success');
+      });
+      main.querySelector('#tab-set-seen').addEventListener('click', () => {
+        App.Store.resetSeenDecks();
+        App.Audio.tap();
+        toast('Tüm desteler sıfırlandı, kartlar baştan karılacak!', 'info');
+      });
+      main.querySelector('#tab-set-reset').addEventListener('click', () => {
+        if (confirm('Tüm oyuncular, skorlar ve özel paketler silinip başlangıç ayarlarına dönülsün mü?')) {
+          App.Store.resetAll();
+          toast('Uygulama sıfırlandı.', 'warn');
+          renderLobby();
+        }
+      });
+    };
+
+    mount();
+  }
+
   // ---- SETTINGS MODAL ----
   function openSettingsModal() {
     App.Audio.tap();
@@ -824,6 +948,7 @@
 
         <div class="list-stack" style="margin-top:12px;">
           <button class="btn btn-secondary btn-block" id="set-test-audio">Ses & Titreşimi Test Et</button>
+          <button class="btn btn-secondary btn-block" id="set-reset-seen">Görülen Kart Hafızasını Sıfırla</button>
           <button class="btn btn-danger btn-block" id="set-reset-all">Tüm Verileri Sıfırla</button>
         </div>
       `;
@@ -849,6 +974,11 @@
         App.Audio.correct();
         burstFX(['#22c55e', '#7c5cff', '#fbbf24']);
         toast('Ses ve titreşim test edildi!', 'success');
+      });
+      body.querySelector('#set-reset-seen').addEventListener('click', () => {
+        App.Store.resetSeenDecks();
+        App.Audio.tap();
+        toast('Görülen kart hafızası temizlendi!', 'info');
       });
       body.querySelector('#set-reset-all').addEventListener('click', () => {
         if (confirm('Tüm oyuncular, skorlar ve özel paketler silinip başlangıç ayarlarına dönülsün mü?')) {
@@ -1091,6 +1221,7 @@
     if (!game) return;
     if (!fromMarathon) marathonState = null;
     runCleanup();
+    document.body.classList.toggle('theme-taboo', gameId === 'taboo');
     activeGameId = gameId;
     requestWakeLock();
     App.Store.recordRecentGame(gameId);
@@ -1131,7 +1262,10 @@
     howTo.className = 'howto-box';
     howTo.innerHTML = `
       <summary class="howto-summary">
-        <span>Nasıl Oynanır? · ${escapeHtml(game.title)} Kuralları</span>
+        <span style="display:inline-flex;align-items:center;gap:8px;">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="color:#a78bfa;flex-shrink:0;"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          <span>Nasıl Oynanır? · ${escapeHtml(game.title)} Kuralları</span>
+        </span>
         <svg class="howto-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
       </summary>
       <div class="howto-body">${renderHowToHtml(game)}</div>
@@ -1141,6 +1275,21 @@
     gameContainer = document.createElement('div');
     main.appendChild(gameContainer);
 
+    if (!marathonState) {
+      const footer = document.createElement('div');
+      footer.className = 'game-footer-actions';
+      footer.innerHTML = `<button class="btn btn-secondary btn-sm" id="btn-random-other-game">Rastgele Başka Oyun Aç</button>`;
+      main.appendChild(footer);
+      footer.querySelector('#btn-random-other-game').addEventListener('click', () => {
+        const others = App.GAMES.filter((g) => g.id !== gameId);
+        const pick = others[Math.floor(Math.random() * others.length)];
+        if (pick) {
+          App.Audio.reveal();
+          openGame(pick.id);
+        }
+      });
+    }
+
     App.Games.launch(gameId, gameContainer);
   }
 
@@ -1148,6 +1297,8 @@
     $,
     escapeHtml,
     shuffle,
+    smartShuffle,
+    markSeen,
     renderAvatar,
     burstFX,
     bindSwipeCard,
@@ -1190,6 +1341,7 @@
         const tab = btn.dataset.tab;
         if (tab === 'lobby') renderLobby();
         else if (tab === 'players') renderPlayersView();
+        else if (tab === 'settings') renderSettingsView();
         else if (tab === 'editor') {
           runCleanup();
           activeGameId = null;

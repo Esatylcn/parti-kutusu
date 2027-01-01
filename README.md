@@ -34,7 +34,7 @@ Tüm oyuncular, takımlar, skorlar, ayarlar ve kendi oluşturduğun özel soru p
 
 ### 🃏 Kart & Sohbet Oyunları
 15. **Doğruluk mu Cesaret mi? (100+ Soru & Görev):** Okul ve arkadaş ortamına uygun *Hafif / Eğlenceli* ve *İddialı / Komik* seviye filtreli, ortak oyuncu listesinden sırayla veya rastgele kişi çeken klasik mod.
-16. **Red Flag / Green Flag (90+ Durum):** 3 yönlü fizikli kaydırma kartı! Sola kaydır = **Red Flag**, sağa kaydır = **Green Flag**, yukarı kaydır = **Beige Flag**.
+16. **Red Flag / Green Flag (80+ Zor & 90+ Klasik Durum):** **Zor / Gri Bölge Modu** (tartışmalı ikilemler) ve **Klasik Mod** seçenekleriyle 3 yönlü fizikli kaydırma kartı! Sola kaydır = **Red Flag**, sağa kaydır = **Green Flag**, yukarı kaydır = **Beige Flag**.
 17. **En Çok Kim? (90+ Grup Sorusu):** *"Sınıfta en çok kim..."* formatında hızlı kaydırmalı grup oylama kartları.
 18. **Ben Hiç Yapmadım (90+ İtiraf Kartı):** Klasik *"Ben hiç..."* kartlarıyla hızlı ve bol hikâyeli sohbet turu.
 
@@ -49,6 +49,7 @@ Tüm oyuncular, takımlar, skorlar, ayarlar ve kendi oluşturduğun özel soru p
 - **Kendi Paketlerini Oluştur + JSON Dışa/İçe Aktar:** **Paketlerim** sekmesinden her oyun moduna yeni kelime/soru ekleyebilir, *"Bizim Sınıf"* gibi özel desteler kurabilir ve tek `.json` dosyasıyla arkadaşının telefonuna aktarabilirsin.
 - **Harici Dosyasız Web Audio API Ses & Titreşim:** Geri sayım bipleri, doğru "ding", Tabu buzzer, Saatli Bomba hızlanan tik-tak ve patlama efektleri tamamen tarayıcı içinde anlık sentezlenir; `navigator.vibrate` ile titreşim verir.
 - **Ekranı Açık Tut (`Wake Lock API`):** Oyun oynarken telefon ekranının kendiliğinden kilitlenmesini engeller (Ayarlar'dan yönetilebilir).
+- **Tekrar Etmeyen Akıllı Deste & 400×400 WebP Kapaklar:** Görülen kartlar `localStorage`'da takip edilerek deste bitmeden tekrar çıkması önlenir; 18 oyunun tamamı 400×400 px optimize WebP kapak görselleriyle (toplam ~441 KB) ve tablet/mobil akıcı kaydırma optimizasyonuyla sunulur.
 
 ---
 

@@ -89,27 +89,73 @@
 
     function renderSetup() {
       App.UI.runCleanup();
+      const packs = App.Store.getPacks('taboo');
+      const teams = App.Store.getTeams();
+      const activeIdx = App.Store.getState().activeTeamIndex;
+
+      const cardsIcon = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="11" height="15" rx="2"/><path d="M14 7h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-6"/></svg>`;
+      const timerIcon = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg>`;
+      const skipIcon = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>`;
+      const usersIcon = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg>`;
+      const shieldIcon = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
+      const playIcon = `<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`;
+
       root.innerHTML = `
-        <div class="panel view-enter">
-          <div class="panel-title">Tabu Ayarları</div>
-          ${renderPackSelector('taboo', selectedPackId)}
-          <div style="margin-bottom:14px;">
-            <span class="section-label">Tur Süresi</span>
+        <div class="taboo-setup-panel view-enter">
+          <div class="taboo-setup-title">
+            <span style="color:#a78bfa;display:grid;place-items:center;">${cardsIcon}</span>
+            <span>Tabu Ayarları</span>
+          </div>
+
+          <label class="taboo-field-label" for="pack-select">
+            ${cardsIcon}
+            <span>Soru / Kelime Paketi</span>
+          </label>
+          <div class="taboo-select-wrap">
+            <span class="taboo-select-icon">${cardsIcon}</span>
+            <select id="pack-select" class="taboo-select">
+              ${packs.map((p) => `<option value="${App.UI.escapeHtml(p.id)}" ${p.id === selectedPackId ? 'selected' : ''}>${App.UI.escapeHtml(p.name)} (${p.items.length} öğe)</option>`).join('')}
+            </select>
+            <svg class="taboo-select-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </div>
+
+          <div style="margin-bottom:16px;">
+            <span class="taboo-field-label">${timerIcon} <span>Tur Süresi</span></span>
             <div class="chip-group">
-              ${[60, 90, 120].map((sec) => `<button type="button" class="chip ${duration === sec ? 'active' : ''}" data-dur="${sec}">${sec} sn</button>`).join('')}
+              ${[60, 90, 120].map((sec) => `<button type="button" class="taboo-chip ${duration === sec ? 'active' : ''}" data-dur="${sec}">${sec} sn</button>`).join('')}
             </div>
           </div>
-          <div style="margin-bottom:14px;">
-            <span class="section-label">Pas Hakkı</span>
+
+          <div style="margin-bottom:16px;">
+            <span class="taboo-field-label">${skipIcon} <span>Pas Hakkı</span></span>
             <div class="chip-group">
-              ${[3, 5, 0].map((lim) => `<button type="button" class="chip ${passLimit === lim ? 'active' : ''}" data-passlim="${lim}">${lim === 0 ? 'Sınırsız' : lim + ' Pas'}</button>`).join('')}
+              ${[3, 5, 0].map((lim) => `<button type="button" class="taboo-chip ${passLimit === lim ? 'active' : ''}" data-passlim="${lim}">${lim === 0 ? 'Sınırsız' : lim + ' Pas'}</button>`).join('')}
             </div>
           </div>
-          ${renderTeamSelector()}
-          <div class="alert alert-info">
-            Yasaklı 5 kelimeyi kullanmadan anlat! <strong>Sağa kaydır = DOĞRU (+1)</strong>, <strong>Sola kaydır = PAS</strong>, yasaklı kelime söylenirse <strong>TABU (-1)</strong>.
+
+          <div style="margin-bottom:14px;">
+            <span class="taboo-field-label">${usersIcon} <span>Aktif Takım</span></span>
+            <div class="chip-group">
+              ${teams.map((t, idx) => `
+                <button type="button" class="taboo-team-chip ${idx === activeIdx ? 'active' : ''}" data-pick-team="${idx}" style="--tc:${t.color};">
+                  ${shieldIcon}
+                  <span>${App.UI.escapeHtml(t.name)} (${t.score})</span>
+                </button>
+              `).join('')}
+            </div>
           </div>
-          <button class="btn btn-primary btn-lg btn-block" id="tb-start">Turu Başlat</button>
+
+          <div class="taboo-info-callout">
+            Yasaklı 5 kelimeyi kullanmadan anlat!
+            <strong style="color:#4ade80;">Sağa kaydır = DOĞRU (+1)</strong>,
+            <strong style="color:#fbbf24;">Sola kaydır = PAS</strong>,
+            yasaklı kelime söylenirse <strong style="color:#fb7185;">TABU (-1)</strong>.
+          </div>
+
+          <button class="taboo-start-btn" id="tb-start">
+            ${playIcon}
+            <span>Turu Başlat</span>
+          </button>
         </div>
       `;
 
@@ -136,11 +182,11 @@
         const items = checkPackItems('taboo', selectedPackId);
         if (!items) return;
         App.Audio.beep(true);
-        startPlay(App.UI.shuffle(items));
+        startPlay(App.UI.smartShuffle('taboo:' + selectedPackId, items), 'taboo:' + selectedPackId);
       });
     }
 
-    function startPlay(deck) {
+    function startPlay(deck, deckKey) {
       let idx = 0;
       let timeLeft = duration;
       let passesUsed = 0;
@@ -208,6 +254,7 @@
         `;
 
         const advance = (status) => {
+          App.UI.markSeen(deckKey, card, deck.length);
           results.push({ word: card.word, status });
           if (status === 'ok') {
             App.Audio.correct();
@@ -442,11 +489,12 @@
           App.UI.toast('Sensör desteklenmiyor. Dokunmatik mod aktif.', 'info');
         }
 
-        startRound(App.UI.shuffle(items), sensorAllowed);
+        const huKey = huMode === 'celebrities' ? 'headsUp:celeb:' + celebScope : 'headsUp:' + selectedPackId;
+        startRound(App.UI.smartShuffle(huKey, items), sensorAllowed, huKey);
       });
     }
 
-    function startRound(deck, sensorEnabled) {
+    function startRound(deck, sensorEnabled, deckKey) {
       const overlay = App.UI.$('fullscreen-overlay');
       overlay.classList.remove('hidden');
 
@@ -501,6 +549,7 @@
         locked = true;
         neutralReady = false;
         const word = deck[idx % deck.length];
+        App.UI.markSeen(deckKey, word, deck.length);
         results.push({ word, ok: isCorrect });
         if (isCorrect) {
           App.Audio.correct();
@@ -661,11 +710,11 @@
         const items = checkPackItems('charades', selectedPackId);
         if (!items) return;
         App.Audio.beep(true);
-        startPlay(App.UI.shuffle(items));
+        startPlay(App.UI.smartShuffle('charades:' + selectedPackId, items), 'charades:' + selectedPackId);
       });
     }
 
-    function startPlay(deck) {
+    function startPlay(deck, deckKey) {
       let idx = 0;
       let timeLeft = duration;
       const results = [];
@@ -718,6 +767,7 @@
         `;
 
         const handleDecision = (isOk) => {
+          App.UI.markSeen(deckKey, word, deck.length);
           results.push({ word, ok: isOk });
           if (isOk) {
             App.Audio.correct();
@@ -902,7 +952,8 @@
       root.querySelector('#hb-start').addEventListener('click', () => {
         const items = checkPackItems('hotBomb', selectedPackId);
         if (!items) return;
-        const deck = App.UI.shuffle(items);
+        const deck = App.UI.smartShuffle('hotBomb:' + selectedPackId, items);
+        if (deck[0]) App.UI.markSeen('hotBomb:' + selectedPackId, deck[0], deck.length);
         if (hbMode === 'elimination') {
           const roster = players.map((p) => ({ id: p.id, name: p.name, lives: livesPerPlayer }));
           runEliminationRound(deck, 0, roster, [], 1);
@@ -1651,7 +1702,8 @@
   // =========================================================================
   function launchThisOrThat(root) {
     let selectedPackId = (App.Store.getPacks('thisOrThat')[0] || {}).id;
-    let deck = App.UI.shuffle(App.Store.getPack('thisOrThat', selectedPackId)?.items || []);
+    let deckKey = 'thisOrThat:' + selectedPackId;
+    let deck = App.UI.smartShuffle(deckKey, App.Store.getPack('thisOrThat', selectedPackId)?.items || []);
     let idx = 0;
     let picked = null;
 
@@ -1697,6 +1749,7 @@
           render();
         });
         root.querySelector('#tot-next').addEventListener('click', () => {
+          App.UI.markSeen(deckKey, current, deck.length);
           idx++;
           picked = null;
           App.Audio.tap();
@@ -1709,20 +1762,42 @@
   }
 
   // =========================================================================
-  // 7. RED FLAG / GREEN FLAG (3-WAY PHYSICS SWIPE DECK)
+  // 7. RED FLAG / GREEN FLAG (3-WAY PHYSICS SWIPE DECK — ZOR & KLASİK MOD)
   // =========================================================================
   function launchRedGreenFlag(root) {
-    let selectedPackId = (App.Store.getPacks('redGreenFlag')[0] || {}).id;
-    let deck = App.UI.shuffle(App.Store.getPack('redGreenFlag', selectedPackId)?.items || []);
+    let rgfMode = 'hard'; // 'hard' | 'classic'
+    const allPacks = App.Store.getPacks('redGreenFlag');
+    let selectedPackId = (allPacks.find((p) => p.id === 'rgf-default') || allPacks[0] || {}).id;
+
+    function loadDeck() {
+      const targetId = rgfMode === 'hard' ? 'rgf-hard' : selectedPackId;
+      const key = 'redGreenFlag:' + targetId;
+      const items = App.Store.getPack('redGreenFlag', targetId)?.items || [];
+      return { key, deck: App.UI.smartShuffle(key, items) };
+    }
+
+    let { key: deckKey, deck } = loadDeck();
     let idx = 0;
     const stats = { red: 0, beige: 0, green: 0 };
 
     function render() {
       const text = deck[idx % Math.max(1, deck.length)];
+      const hardCount = (App.Store.getPack('redGreenFlag', 'rgf-hard')?.items || []).length;
       root.innerHTML = `
         <div class="play-stage">
           <div class="panel" style="margin-bottom:0;">
-            ${renderPackSelector('redGreenFlag', selectedPackId)}
+            <div style="margin-bottom:10px;">
+              <span class="section-label">Soru Zorluğu</span>
+              <div class="btn-row">
+                <button type="button" class="chip ${rgfMode === 'hard' ? 'active' : ''}" id="rgf-mode-hard" style="padding:10px;text-align:center;">
+                  Zor / Gri Bölge (${hardCount})
+                </button>
+                <button type="button" class="chip ${rgfMode === 'classic' ? 'active' : ''}" id="rgf-mode-classic" style="padding:10px;text-align:center;">
+                  Klasik / Paketler
+                </button>
+              </div>
+            </div>
+            ${rgfMode === 'classic' ? renderPackSelector('redGreenFlag', selectedPackId) : ''}
             <div style="display:flex;justify-content:space-around;font-size:0.84rem;font-weight:900;">
               <span style="color:#ff5470;">RED: ${stats.red}</span>
               <span style="color:#fde047;">BEIGE: ${stats.beige}</span>
@@ -1739,6 +1814,7 @@
                    <div class="swipe-stamp right">GREEN FLAG</div>
                    <div class="swipe-stamp left">RED FLAG</div>
                    <div class="swipe-stamp up">BEIGE FLAG</div>
+                   ${rgfMode === 'hard' ? '<span class="badge" style="margin-bottom:10px;background:rgba(255,59,92,0.2);color:#fda4af;">Zor Mod · Gri Bölge</span>' : ''}
                    <div class="hero-card-question" style="margin-top:auto;">${App.UI.escapeHtml(text)}</div>
                    <div class="swipe-hint-row">
                      <span>← Red</span>
@@ -1755,12 +1831,30 @@
         </div>
       `;
 
-      root.querySelector('#pack-select').addEventListener('change', (e) => {
-        selectedPackId = e.target.value;
-        deck = App.UI.shuffle(App.Store.getPack('redGreenFlag', selectedPackId)?.items || []);
+      root.querySelector('#rgf-mode-hard').addEventListener('click', () => {
+        rgfMode = 'hard';
+        ({ key: deckKey, deck } = loadDeck());
         idx = 0;
+        App.Audio.tap();
         render();
       });
+      root.querySelector('#rgf-mode-classic').addEventListener('click', () => {
+        rgfMode = 'classic';
+        ({ key: deckKey, deck } = loadDeck());
+        idx = 0;
+        App.Audio.tap();
+        render();
+      });
+
+      const packSel = root.querySelector('#pack-select');
+      if (packSel) {
+        packSel.addEventListener('change', (e) => {
+          selectedPackId = e.target.value;
+          ({ key: deckKey, deck } = loadDeck());
+          idx = 0;
+          render();
+        });
+      }
 
       if (text) {
         const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#flag-card'), {
@@ -1778,6 +1872,7 @@
               stats.beige++;
               App.Audio.tap();
             }
+            App.UI.markSeen(deckKey, text, deck.length);
             idx++;
             render();
           }
@@ -1887,7 +1982,9 @@
       root.querySelector('#spy-start').addEventListener('click', () => {
         const items = checkPackItems('whoIsSpy', selectedPackId);
         if (!items) return;
-        const pair = items[Math.floor(Math.random() * items.length)];
+        const smart = App.UI.smartShuffle('whoIsSpy:' + selectedPackId, items);
+        const pair = smart[0];
+        App.UI.markSeen('whoIsSpy:' + selectedPackId, pair, items.length);
         const names = useSharedPlayers
           ? shared.map((p) => p.name)
           : Array.from({ length: manualCount }, (_, i) => `Oyuncu ${i + 1}`);
@@ -2055,7 +2152,8 @@
   // =========================================================================
   function launchMostLikelyTo(root) {
     let selectedPackId = (App.Store.getPacks('mostLikelyTo')[0] || {}).id;
-    let deck = App.UI.shuffle(App.Store.getPack('mostLikelyTo', selectedPackId)?.items || []);
+    let deckKey = 'mostLikelyTo:' + selectedPackId;
+    let deck = App.UI.smartShuffle(deckKey, App.Store.getPack('mostLikelyTo', selectedPackId)?.items || []);
     let idx = 0;
 
     function render() {
@@ -2097,6 +2195,7 @@
         const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#mlt-card'), {
           leftColorRgb: '236, 72, 153',
           onSwipe() {
+            App.UI.markSeen(deckKey, q, deck.length);
             idx++;
             App.Audio.tap();
             render();
@@ -2486,7 +2585,8 @@
   // =========================================================================
   function launchWrongAnswers(root) {
     let selectedPackId = (App.Store.getPacks('wrongAnswers')[0] || {}).id;
-    let deck = App.UI.shuffle(App.Store.getPack('wrongAnswers', selectedPackId)?.items || []);
+    let deckKey = 'wrongAnswers:' + selectedPackId;
+    let deck = App.UI.smartShuffle(deckKey, App.Store.getPack('wrongAnswers', selectedPackId)?.items || []);
     let idx = 0;
     let timerEnabled = true;
     let timeLeft = 5;
@@ -2586,6 +2686,7 @@
         const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#wa-card'), {
           leftColorRgb: '249, 115, 22',
           onSwipe() {
+            App.UI.markSeen(deckKey, q, deck.length);
             idx++;
             App.Audio.tap();
             timeLeft = 5;
@@ -2606,7 +2707,8 @@
   // =========================================================================
   function launchNeverHaveIEver(root) {
     let selectedPackId = (App.Store.getPacks('neverHaveIEver')[0] || {}).id;
-    let deck = App.UI.shuffle(App.Store.getPack('neverHaveIEver', selectedPackId)?.items || []);
+    let deckKey = 'neverHaveIEver:' + selectedPackId;
+    let deck = App.UI.smartShuffle(deckKey, App.Store.getPack('neverHaveIEver', selectedPackId)?.items || []);
     let idx = 0;
 
     function render() {
@@ -2648,6 +2750,7 @@
         const swipeCtrl = App.UI.bindSwipeCard(root.querySelector('#nh-card'), {
           leftColorRgb: '6, 182, 212',
           onSwipe() {
+            App.UI.markSeen(deckKey, q, deck.length);
             idx++;
             App.Audio.tap();
             render();

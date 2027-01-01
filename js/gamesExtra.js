@@ -7,7 +7,8 @@
   // =========================================================================
   function launchWavelength(root) {
     let selectedPackId = (App.Store.getPacks('wavelength')[0] || {}).id;
-    let deck = App.UI.shuffle(App.Store.getPack('wavelength', selectedPackId)?.items || []);
+    let wlKey = 'wavelength:' + selectedPackId;
+    let deck = App.UI.smartShuffle(wlKey, App.Store.getPack('wavelength', selectedPackId)?.items || []);
     let idx = 0;
 
     function polarToXY(cx, cy, r, degFromLeft) {
@@ -94,6 +95,7 @@
 
     function runRound() {
       const card = deck[idx % deck.length];
+      App.UI.markSeen(wlKey, card, deck.length);
       const targetDeg = 18 + Math.floor(Math.random() * 144); // 18..162
       let needleDeg = 90;
       let phase = 'psychic'; // psychic | guess | reveal
@@ -771,7 +773,8 @@
   // =========================================================================
   function launchFiveSeconds(root) {
     let selectedPackId = (App.Store.getPacks('fiveSeconds')[0] || {}).id;
-    let deck = App.UI.shuffle(App.Store.getPack('fiveSeconds', selectedPackId)?.items || []);
+    let fsKey = 'fiveSeconds:' + selectedPackId;
+    let deck = App.UI.smartShuffle(fsKey, App.Store.getPack('fiveSeconds', selectedPackId)?.items || []);
     let idx = 0;
     let autoRotate = true;
     let running = false;
@@ -821,6 +824,7 @@
         App.Audio.pass();
       }
       if (autoRotate) App.Store.rotateActiveTeam();
+      if (deck[idx % deck.length]) App.UI.markSeen(fsKey, deck[idx % deck.length], deck.length);
       idx++;
       running = false;
       finished = false;
@@ -964,7 +968,9 @@
       root.querySelector('#fa-start').addEventListener('click', () => {
         const items = H.checkPackItems('fakeArtist', selectedPackId);
         if (!items) return;
-        const pick = items[Math.floor(Math.random() * items.length)];
+        const smart = App.UI.smartShuffle('fakeArtist:' + selectedPackId, items);
+        const pick = smart[0];
+        App.UI.markSeen('fakeArtist:' + selectedPackId, pick, items.length);
         const names = useShared ? shared.map((p) => p.name) : Array.from({ length: manualCount }, (_, i) => `Ressam ${i + 1}`);
         const artists = names.map((name, i) => ({
           name,

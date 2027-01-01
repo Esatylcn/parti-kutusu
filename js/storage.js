@@ -1,6 +1,6 @@
 (function () {
   const STORAGE_KEY = 'parti_kutusu_state_v1';
-  const CURRENT_DATA_VERSION = 4;
+  const CURRENT_DATA_VERSION = 5;
 
   function deepClone(obj) {
     return JSON.parse(JSON.stringify(obj));
@@ -31,6 +31,7 @@
         wakeLock: true
       },
       recentGames: [],
+      seenItems: {},
       packs: deepClone(window.PartiApp.DEFAULT_PACKS)
     };
   }
@@ -53,6 +54,7 @@
         activeTeamIndex: typeof parsed.activeTeamIndex === 'number' ? parsed.activeTeamIndex : 0,
         settings: Object.assign({}, base.settings, parsed.settings || {}),
         recentGames: Array.isArray(parsed.recentGames) ? parsed.recentGames.slice(0, 5) : [],
+        seenItems: parsed.seenItems && typeof parsed.seenItems === 'object' ? parsed.seenItems : {},
         packs: Object.assign({}, base.packs, parsed.packs || {})
       };
 
@@ -199,6 +201,28 @@
     },
     recordRecentGame(gameId) {
       state.recentGames = [gameId, ...(state.recentGames || []).filter((id) => id !== gameId)].slice(0, 5);
+      save();
+    },
+
+    // Smart No-Repeat Seen Items
+    getSeenKeys(deckKey) {
+      return Array.isArray(state.seenItems && state.seenItems[deckKey]) ? state.seenItems[deckKey] : [];
+    },
+    markSeenKey(deckKey, sig, maxTotal) {
+      if (!state.seenItems || typeof state.seenItems !== 'object') state.seenItems = {};
+      const list = Array.isArray(state.seenItems[deckKey]) ? state.seenItems[deckKey] : [];
+      if (!list.includes(sig)) {
+        list.push(sig);
+        if (maxTotal && list.length >= maxTotal) {
+          state.seenItems[deckKey] = [];
+        } else {
+          state.seenItems[deckKey] = list;
+        }
+        save();
+      }
+    },
+    resetSeenDecks() {
+      state.seenItems = {};
       save();
     },
 

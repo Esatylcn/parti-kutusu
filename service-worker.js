@@ -1,4 +1,4 @@
-const CACHE_NAME = 'parti-kutusu-v4.3.0';
+const CACHE_NAME = 'parti-kutusu-v6.2.0';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -18,7 +18,25 @@ const CORE_ASSETS = [
   './js/app.js',
   './icons/icon.svg',
   './icons/icon-192.png',
-  './icons/icon-512.png'
+  './icons/icon-512.png',
+  './images/covers/taboo.webp',
+  './images/covers/wavelength.webp',
+  './images/covers/vampireVillage.webp',
+  './images/covers/blindRanking.webp',
+  './images/covers/fiveSeconds.webp',
+  './images/covers/fakeArtist.webp',
+  './images/covers/headsUp.webp',
+  './images/covers/charades.webp',
+  './images/covers/draft20.webp',
+  './images/covers/hotBomb.webp',
+  './images/covers/timerImpostor.webp',
+  './images/covers/whoIsSpy.webp',
+  './images/covers/redGreenFlag.webp',
+  './images/covers/truthOrDare.webp',
+  './images/covers/thisOrThat.webp',
+  './images/covers/mostLikelyTo.webp',
+  './images/covers/wrongAnswers.webp',
+  './images/covers/neverHaveIEver.webp'
 ];
 
 self.addEventListener('install', (event) => {
